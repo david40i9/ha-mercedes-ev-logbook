@@ -164,7 +164,7 @@ If your dashboards are in YAML mode, the resource can't be added for you, so the
 <details>
 <summary>Actions</summary>
 
-- **Import history**: rebuild trips and charges from Home Assistant's recorded history for the time before the car was added. It runs once automatically; re-running replaces only imported rows, never live ones.
+- **Import history**: rebuild trips and charges from Home Assistant's recorded history for the time before the car was added. It runs once automatically; re-running replaces what is logged for that time, so splits, merges and deletions there are undone. **Warning:** if you remove a car and add it again, trips and charges logged before you re-added it are replaced too, with only what Home Assistant's history can still rebuild. Back up `mb_logbook.db` first.
 - **Fill in missed trips**: add driving that wasn't logged, for example while Home Assistant was offline (see below). Safe to run again.
 - **Send monthly summary**: send last month's summary now.
 </details>

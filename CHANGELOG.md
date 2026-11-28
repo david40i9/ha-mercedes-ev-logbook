@@ -10,6 +10,7 @@ Fixes for long or badly timed gaps in the car's sensors, from a fourth review. N
 - **A mileage dropout at the end of a drive no longer cuts it short.** An older reading from mid-drive could stand in for the one at the end. The trip now waits for the mileage, and keeps what was seen if it doesn't come back.
 - **A restart after parking without the mileage keeps the whole drive.**
 - **A parking position that arrives late is used** as the end of the trip.
+- **Import history now warns you.** If you remove a car and add it again, running it replaces what was logged before you re-added it. This is intended; the action's description and the README now say so.
 - **A very short drive while Home Assistant was down is no longer lost.** One too short to show as a missed trip stays with the trip before.
 
 ## 0.36.7 (28 November 2026)
