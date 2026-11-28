@@ -352,6 +352,58 @@ async def test_a_rapid_charge_unplugged_before_it_closes_is_dc(ha, advance):
     assert c["unplugged_ts"] - c["end_ts"] == pytest.approx(120, abs=5)
 
 
+@pytest.mark.parametrize(("power", "connector"), [(7, "AC"), (90, "DC")])
+async def test_both_plugs_reported_connected_goes_by_charging_power(ha, advance, power, connector):
+    """Some cars report the AC and DC couplers both connected, in either order."""
+    set_car(ha, plug_ac="2", plug_dc="2")
+    entry = await add_car(ha, PLUG_CONF)
+    set_car(ha, plug_dc="0")  # the DC report happens to arrive first
+    set_car(ha, plug_ac="0")
+    await advance(hours=1)
+    set_car(ha, charging="on", power=power)
+    await advance(hours=1)
+    set_car(ha, charging="off", power=0, soc=95)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    assert c["connector"] == connector
+    set_car(ha, plug_dc="2")
+    set_car(ha, plug_ac="2")
+    await advance(minutes=1)
+    [c] = await charges(ha, entry)
+    assert c["unplugged_ts"] is not None
+
+
+async def test_both_plugs_connected_after_charging_began(ha, advance):
+    set_car(ha, plug_ac="2", plug_dc="2")
+    entry = await add_car(ha, PLUG_CONF)
+    set_car(ha, charging="on", power=7)
+    await ha.async_block_till_done()
+    set_car(ha, plug_dc="0")
+    set_car(ha, plug_ac="0")
+    await advance(hours=1)
+    set_car(ha, charging="off", power=0, soc=95)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    assert c["connector"] == "AC"
+
+
+async def test_both_plugs_connected_with_no_power_reading_is_left_blank(ha, advance):
+    set_car(ha, plug_ac="2", plug_dc="2")
+    entry = await add_car(ha, {k: v for k, v in PLUG_CONF.items() if k != "charge_power_entity"})
+    set_car(ha, plug_dc="0")
+    set_car(ha, plug_ac="0")
+    set_car(ha, charging="on")
+    await advance(hours=1)
+    set_car(ha, charging="off", soc=95)
+    await advance(minutes=11)
+    set_car(ha, plug_dc="2")
+    set_car(ha, plug_ac="2")
+    await advance(minutes=1)
+    [c] = await charges(ha, entry)
+    assert c["connector"] is None
+    assert c["unplugged_ts"] is not None  # still timed without a connector
+
+
 async def test_without_plug_sensors_charges_have_no_connector(ha, car, advance):
     set_car(ha, charging="on", power=7)
     await advance(hours=1)

@@ -993,6 +993,7 @@ class CarLogger:
         if plug := self._state.get("plug"):
             self._state["charge"]["connector"] = plug["kind"]
             self._state["charge"]["plugged_ts"] = plug.get("ts")
+            self._state["charge"]["both_plugs"] = plug.get("both", False)
         # Start the power integration with the current reading, if any.
         if self.conf.get(CONF_CHARGE_POWER):
             power = _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
@@ -1041,6 +1042,11 @@ class CarLogger:
             self._notify()
             return  # nothing was actually added
         cost, basis = rules.charge_cost(charge, bool(self.conf.get(CONF_PRICE)))
+        connector = charge.get("connector")
+        if charge.get("both_plugs"):
+            # Go by the power: more than a home charger can give is DC. No reading, no guess.
+            peak = charge.get("max_power_kw")
+            connector = ("DC" if peak >= rules.MAX_HOME_KW else "AC") if peak else None
         record = {
             "car": self.car_id,
             "start_ts": charge["start_ts"],
@@ -1059,7 +1065,7 @@ class CarLogger:
             "at_home": charge.get("at_home"),
             "lat": charge.get("lat"),
             "lon": charge.get("lon"),
-            "connector": charge.get("connector"),
+            "connector": connector,
             "plugged_ts": charge.get("plugged_ts"),
             "unplugged_ts": charge.get("unplugged_ts"),
         }
@@ -1104,6 +1110,12 @@ class CarLogger:
                 if not resync:
                     # The charge was seen first: the cable was in by the time it started.
                     charge.setdefault("plugged_ts", min(now, charge["start_ts"]))
+            self._save()
+        elif state == PLUG_IN and plug["kind"] != kind:
+            # Some cars report both couplers connected, so neither says which it is.
+            plug["both"] = True
+            if charge:
+                charge["both_plugs"] = True
             self._save()
         elif state in PLUG_OUT and plug and plug["kind"] == kind:
             self._state["plug"] = None

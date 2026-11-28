@@ -8,6 +8,7 @@ Fixes for trips recorded wrongly when the car's data drops out. Update, then rel
 
 - Trips are no longer cut short, split or logged as taking no time after a gap in the mileage.
 - A late parking position is now used as the trip's end.
+- A home AC charge is no longer labelled DC when the car reports both plugs as connected; the charging power now decides. Charges already logged keep their old label.
 - Very short drives made while Home Assistant was off are no longer lost.
 
 **Please note:** Import history replaces records. If you removed a car and added it again, it also replaces trips and charges logged before you re-added it. Back up `mb_logbook.db` first.
