@@ -2,6 +2,18 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.36.7 (28 November 2026)
+
+Fixes from a third review, and from a new test that plays out a thousand made-up days of driving, charging, restarts and sensors dropping out, then checks the logbook adds up. On 0.36.6, about one day in ten came out wrong somewhere, almost always around a Home Assistant restart. On 0.36.7 they all come out right. Nothing to change in your setup: update and reload the page.
+
+- **Deleting a place keeps its charging rates.** 0.36.6 deleted them, so the charges there lost their cost for good. They are now kept, out of sight, and come back if you name a place the same again. The delete box says so.
+- **A trip ends where you stopped.** When a trip had to wait for the car's mileage while you set off again, it was closed with where the car had got to by then, and the battery level from then. A trip now notes where it stopped, the battery and the mileage, as it stops, and is closed with those.
+- **Two drives with no mileage in between are kept.** If the car's mileage stayed unavailable across two drives, both could be thrown away. They are now logged as one trip.
+- **No more impossible speeds from an old restart.** A Home Assistant restart early in a drive could later make that drive end at the time of the restart, so 46 km showed as taking 5 minutes. That time is now forgotten once the car is seen driving on.
+- **A mileage reading after a signal gap counts.** When the car's mileage dropped out for a minute and came back higher, that wasn't counted as driving, so a trip could end early or show as taking no time. It counts now, in the live log and when importing history.
+- **Driving while Home Assistant was down is not added to the wrong trip.** If you parked, Home Assistant restarted, and the car was driven before it came back, that drive was added to the trip before, at an impossible speed. It now shows as a missed trip, and the trip before ends where you parked.
+- **Renaming or deleting a place can't stop halfway.** Each is now saved in one step, so a database error can't leave its rates behind under the old name.
+
 ## 0.36.6 (28 November 2026)
 
 The last small points from the review. Nothing to change in your setup: update and reload the page.

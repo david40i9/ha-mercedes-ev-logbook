@@ -328,21 +328,25 @@ class LogbookDB:
         """keep_named: on a rename, leave the old name's rates and default label where
         they are (the old name is also an HA zone's, so they are the zone's)."""
         if place.get("id"):
-            old = self._exec("SELECT name FROM places WHERE id = ?", (place["id"],))
-            self._exec(
-                "UPDATE places SET name = ?, lat = ?, lon = ?, radius_m = ? WHERE id = ?",
-                (place["name"], place["lat"], place["lon"], place["radius_m"], place["id"]),
-            )
-            if old and old[0]["name"] != place["name"] and not keep_named:
-                # Rates follow the place when it is renamed.
-                self._exec(
-                    "UPDATE charge_rates SET location = ? WHERE location = ?",
-                    (place["name"], old[0]["name"]),
-                )
-                self._exec(
-                    "UPDATE OR REPLACE place_labels SET location = ? WHERE location = ?",
-                    (place["name"], old[0]["name"]),
-                )
+            # One transaction: a rename either moves the rates with it or doesn't happen.
+            with self._lock:
+                assert self._conn is not None
+                with self._conn as c:
+                    old = c.execute("SELECT name FROM places WHERE id = ?", (place["id"],)).fetchall()
+                    c.execute(
+                        "UPDATE places SET name = ?, lat = ?, lon = ?, radius_m = ? WHERE id = ?",
+                        (place["name"], place["lat"], place["lon"], place["radius_m"], place["id"]),
+                    )
+                    if old and old[0]["name"] != place["name"] and not keep_named:
+                        # Rates follow the place when it is renamed.
+                        c.execute(
+                            "UPDATE charge_rates SET location = ? WHERE location = ?",
+                            (place["name"], old[0]["name"]),
+                        )
+                        c.execute(
+                            "UPDATE OR REPLACE place_labels SET location = ? WHERE location = ?",
+                            (place["name"], old[0]["name"]),
+                        )
             return int(place["id"])
         cols = ("name", "lat", "lon", "radius_m")
         return self._insert("places", cols, tuple(place.get(c) for c in cols))
@@ -438,15 +442,14 @@ class LogbookDB:
             loc["last_ts"] = max(loc["last_ts"], r["start_ts"])
         return sorted(out.values(), key=lambda x: -x["charges"])
 
-    def delete_place(self, place_id: int, zone_names: set[str] | frozenset[str] = frozenset()) -> None:
-        """Delete a place, and its rates and default trip type with it, unless its name is
-        also an HA zone's (zone_names, casefolded): then they are the zone's."""
-        rows = self._exec("SELECT name FROM places WHERE id = ?", (place_id,))
-        self._exec("DELETE FROM place_anchors WHERE place_id = ?", (place_id,))
-        self._exec("DELETE FROM places WHERE id = ?", (place_id,))
-        if rows and rows[0]["name"].casefold() not in zone_names:
-            self._exec("DELETE FROM charge_rates WHERE location = ?", (rows[0]["name"],))
-            self._exec("DELETE FROM place_labels WHERE location = ?", (rows[0]["name"],))
+    def delete_place(self, place_id: int) -> None:
+        """Delete a place. Its rates and default trip type are kept by name: naming a
+        place the same again brings back the cost of the charges there."""
+        with self._lock:
+            assert self._conn is not None
+            with self._conn as c:
+                c.execute("DELETE FROM place_anchors WHERE place_id = ?", (place_id,))
+                c.execute("DELETE FROM places WHERE id = ?", (place_id,))
 
     def place_usage(self) -> dict[int, int]:
         """How many trip ends and charges each place currently names."""

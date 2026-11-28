@@ -150,6 +150,11 @@ class CarLogger:
         self._charge_end_timer = None
         self._retry_timer = None
         self._plugs: dict[str, str] = {}  # plug sensor entity_id -> "AC" / "DC"
+        # The last odometer reading seen, so a reading that comes back higher after a
+        # spell of "unavailable" still counts as the car having moved.
+        self._odo_last_km: float | None = None
+        # When this logger started watching (see the no-movement check).
+        self._watch_from = 0.0
 
     # ----- public state used by entities -------------------------------------------
 
@@ -221,6 +226,10 @@ class CarLogger:
                         self.hass, [self.conf[CONF_PRICE]], self._on_price
                     )
                 )
+        self._watch_from = time.time()
+        trip = self._state.get("trip")
+        odo = self._odo_km()
+        self._odo_last_km = odo if odo is not None else (trip or {}).get("moved_odo_km")
         self._resync()
         if self._state.get("unsaved"):
             self._schedule_write_retry(60)
@@ -260,7 +269,7 @@ class CarLogger:
             if trip and "off_ts" in trip and not ign_off:
                 # The ignition went off, then HA restarted before the trip was closed.
                 if self._ignition_on(ign) and now < trip["off_ts"] + stop:
-                    trip.pop("off_ts")  # back on within the stop time: the same trip
+                    self._reopen(trip)  # back on within the stop time: the same trip
                     self._watch_stale()
                 elif self._ignition_on(ign):
                     self._end_overdue_trip()  # a new drive has begun since
@@ -274,6 +283,11 @@ class CarLogger:
                     # drove on unseen (see _async_end_trip).
                     trip["off_ts"] = trip.get("moved_ts") or trip["start_ts"]
                     trip["off_latest"] = now
+                    self._snapshot_end(trip)
+                else:
+                    # It stopped before HA went down, and what was noted then stands:
+                    # the car may have driven somewhere else since.
+                    self._snapshot_end(trip, fill_only=True)
                 self._schedule_trip_end(0)
             elif not trip and self._ignition_on(ign):
                 self._start_trip()
@@ -284,6 +298,7 @@ class CarLogger:
             last = trip.get("off_ts") or trip["start_ts"]
             trip["off_ts"] = last
             trip.setdefault("off_latest", now)
+            self._snapshot_end(trip, fill_only=True)
             self._schedule_trip_end(max(0.0, last + stop - now))
         if self._state.get("ending") and self._odo_km() is not None:
             self.hass.async_create_task(self._async_finish_ending())
@@ -322,10 +337,40 @@ class CarLogger:
 
     def _mark_moved(self, trip: dict[str, Any]) -> None:
         """The car was seen moving: when, and the odometer then (see _async_end_trip)."""
+        if trip.get("off_latest") or trip.get("off_ts", time.time()) < self._watch_from:
+            # It stopped before HA restarted, or HA didn't see whether it did: the first
+            # readings since may be driving done while HA was down, so they stay out of
+            # the last movement seen until the trip is taken up again (_reopen,
+            # _on_movement), and a drive made meanwhile isn't added to it.
+            return
         trip["moved_ts"] = time.time()
         odo = self._odo_km()
         if odo is not None:
             trip["moved_odo_km"] = odo
+
+    def _snapshot_end(self, trip: dict[str, Any], fill_only: bool = False) -> None:
+        """Note where the trip stopped, as it stops: position, battery, range and the
+        odometer, as far as they can be read. Closing the trip later uses these where
+        the car can't be read then, or has driven on since (see _async_end_trip)."""
+        end = trip.setdefault("end", {})
+        pos = self._position()
+        now = {
+            "lat": pos[0] if pos else None,
+            "lon": pos[1] if pos else None,
+            "soc": self._soc(),
+            "range_km": self._range_km(),
+            "odo_km": self._odo_km(),
+        }
+        for key, value in now.items():
+            if value is not None and not (fill_only and end.get(key) is not None):
+                end[key] = value
+
+    @staticmethod
+    def _reopen(trip: dict[str, Any]) -> None:
+        """Driving on within the stop time: the same trip, still open."""
+        trip.pop("off_ts", None)
+        trip.pop("end", None)
+        trip.pop("off_latest", None)  # a restart time from earlier no longer applies
 
     def _freeze_charge_soc(self) -> None:
         """Driving after a charge stopped but before it closed: the battery is now being
@@ -413,13 +458,18 @@ class CarLogger:
                 self._on_movement() if moving_mode else self._on_drive()
             self._on_counter()
         elif entity_id == self.conf[CONF_ODOMETER]:
-            before, after = _num(old), _num(new)
+            after = _to_km(_num(new), new)
+            before = _to_km(_num(old), old)
+            if before is None:
+                before = self._odo_last_km  # back from "unavailable": compare with the last reading
+            if after is not None:
+                self._odo_last_km = after
             if self._state.get("ending") and after is not None:
                 self.hass.async_create_task(self._async_finish_ending())
             if before is not None and after is not None and after > before:
                 # With an ignition sensor this only marks the car as moving, so a trip
                 # that ends while HA is down ends at the last movement seen.
-                self._on_movement(_to_km(before, old)) if moving_mode else self._on_drive()
+                self._on_movement(before) if moving_mode else self._on_drive()
 
     @callback
     def _on_movement(self, odo_before_km: float | None = None) -> None:
@@ -431,7 +481,9 @@ class CarLogger:
             self._start_trip(odo_before_km)
         trip = self._state["trip"]
         trip["off_ts"] = time.time()  # last movement; the trip ends after the stop time
+        trip.pop("off_latest", None)  # driving now: an earlier restart time no longer applies
         self._mark_moved(trip)
+        self._snapshot_end(trip)
         self._freeze_charge_soc()
         self._save()
         self._schedule_trip_end(self._stop_seconds())
@@ -474,6 +526,11 @@ class CarLogger:
                 return
             _LOGGER.info("%s: no movement for %d min with the ignition on; ending the trip", self.car_id, STALE_MINUTES)
             t["off_ts"] = last
+            if last < self._watch_from:
+                # Last seen moving before HA restarted: if the odometer shows it drove on
+                # meanwhile, it stopped some time before HA came back (see _async_end_trip).
+                t["off_latest"] = self._watch_from
+            self._snapshot_end(t)
             self.hass.async_create_task(self._async_end_trip())
 
         self._stale_timer = async_call_later(self.hass, timedelta(seconds=max(1.0, due)), _fire)
@@ -507,10 +564,11 @@ class CarLogger:
             if trip is None:
                 self._start_trip()
             else:
-                trip.pop("off_ts", None)
+                self._reopen(trip)
                 self._save()
         elif trip is not None and "off_ts" not in trip:
             trip["off_ts"] = time.time()
+            self._snapshot_end(trip)
             self._save()
             self._schedule_trip_end(self._stop_seconds())
 
@@ -526,6 +584,15 @@ class CarLogger:
             self._end_timer = None
         self._state["trip"] = None  # set apart, so this drive isn't added to it
         self._end_tries = 0
+        if trip.get("off_latest"):
+            # HA restarted without seeing it stop, so it may have driven on unseen before
+            # this: what the car reads now is the best end known (it ended by the restart;
+            # see _async_end_trip), and the new drive starts from here.
+            trip.setdefault("end", {}).pop("odo_km", None)
+            self._snapshot_end(trip)
+            odo_before_km = None
+        else:
+            self._snapshot_end(trip, fill_only=True)  # the car is still about where it stopped
 
         @callback
         def _start_new() -> None:
@@ -537,9 +604,13 @@ class CarLogger:
             else:
                 self._on_movement(odo_before_km)
 
-        if self._odo_km() is None and trip.get("odo_start_km") is not None and not self._state.get("ending"):
-            # Still no odometer: the old trip ends at its first reading, which is also
-            # where the new one starts (see _async_finish_ending).
+        if (
+            trip["end"].get("odo_km") is None
+            and trip.get("odo_start_km") is not None
+            and not self._state.get("ending")
+        ):
+            # No odometer reading since it stopped: it ends at the first one, which is
+            # also where the new drive starts (see _async_finish_ending).
             self._state["ending"] = trip
             _start_new()
             self._save()
@@ -551,20 +622,37 @@ class CarLogger:
 
         self.hass.async_create_task(_run())
 
-    async def _async_finish_ending(self) -> None:
+    async def _async_finish_ending(self) -> bool:
         """Close the trip set apart for the odometer, and give the drive since then the
         same reading as its start (and its park, which ended with that trip)."""
         trip = self._state.pop("ending", None)
         if trip is None:
-            return
+            return False
         odo = self._odo_km()
-        await self._async_end_trip(trip, force=True)
         cur = self._state.get("trip")
+        if cur is not None and "off_ts" in cur and cur.get("odo_start_km") is None:
+            # The drive since has ended too, still with no reading in between: the two
+            # can't be split, so they are logged as one trip rather than lost.
+            _LOGGER.warning(
+                "%s: no odometer reading between two drives; logging them as one trip", self.car_id
+            )
+            merged = {**trip, "off_ts": cur["off_ts"], "end": cur.get("end") or {}}
+            merged["points"] = (trip.get("points") or []) + (cur.get("points") or [])
+            merged["counter_km"] = (trip.get("counter_km") or 0.0) + (cur.get("counter_km") or 0.0)
+            for key in ("moved_ts", "moved_odo_km"):
+                if key in cur:
+                    merged[key] = cur[key]
+            merged.pop("off_latest", None)
+            self._state["trip"] = merged
+            await self._async_end_trip()
+            return True
+        await self._async_end_trip(trip, force=True)
         if cur is not None and cur.get("odo_start_km") is None and odo is not None:
             cur["odo_start_km"] = cur["moved_odo_km"] = odo
         if cur is not None:
             cur.update(rules.park_fields(self._state.get("park"), cur["start_ts"], cur.get("soc_start")))
         self._save()
+        return False
 
     @callback
     def _schedule_trip_end(self, delay: float) -> None:
@@ -629,12 +717,48 @@ class CarLogger:
     async def _async_end_trip(self, trip: dict[str, Any] | None = None, force: bool = False) -> None:
         """Close the open trip (or `trip`, already set apart). force: don't wait for an
         unavailable odometer, because the car is driving again."""
-        if trip is None and self._state.get("ending"):
-            await self._async_finish_ending()  # the trip before this one goes first
+        set_apart = trip is not None
+        if not set_apart and self._state.get("ending"):
+            # The trip before this one goes first, and it needs the odometer.
+            if self._odo_km() is None and not force and self._end_tries < END_RETRIES:
+                self._end_tries += 1
+                self._schedule_trip_end(END_RETRY_SECONDS)
+                return
+            if await self._async_finish_ending():
+                return  # joined with this one, and logged
         trip = trip or self._state.get("trip")
         if trip is None:
             return
-        odo_end = self._odo_km()
+        end = trip.get("end") or {}
+        odo_now = self._odo_km()
+        # The last reading seen while the trip was watched. With HA running, every rise
+        # moves it on (late readings after the stop included), so a reading further on
+        # than this means the car was driven again while HA was down, after it was seen
+        # to stop. That drive is not this trip's: it shows as a missed trip.
+        seen = [v for v in (end.get("odo_km"), trip.get("moved_odo_km")) if v is not None]
+        last_seen = max(seen) if seen else None
+        drove_on = (
+            not set_apart
+            and "off_ts" in trip
+            and not trip.get("off_latest")
+            and odo_now is not None
+            and last_seen is not None
+            and odo_now - last_seen > 2.0
+        )
+        # A trip set apart was closed because the car drove on: what it reads now is the
+        # new drive's, so the values noted when it stopped come first.
+        noted = set_apart or drove_on
+        if drove_on:
+            odo_end = last_seen
+        elif set_apart:
+            odo_end = end.get("odo_km") if end.get("odo_km") is not None else odo_now
+        else:
+            odo_end = odo_now
+            if odo_end is None and (not trip.get("off_latest") or force or self._end_tries >= END_RETRIES):
+                # The reading noted as it stopped. Not straight after a restart that
+                # didn't see it stop (off_latest), though: it may have driven on since,
+                # so wait for the odometer first.
+                odo_end = end.get("odo_km")
         odo_start = trip.get("odo_start_km")
         if odo_end is None and odo_start is not None and not force and self._end_tries < END_RETRIES:
             # The car's sensors are often unavailable for a while after a restart.
@@ -674,13 +798,28 @@ class CarLogger:
             self._notify()
             return
 
-        pos = self._position()
-        lat, lon = (pos[0], pos[1]) if pos else (None, None)
-        place, _ = self._place(lat, lon)
         points = trip.get("points") or []
-        if pos and (not points or points[-1][1:] != [lat, lon]):
+        pos = None if noted else self._position()
+        if pos:
+            lat, lon = pos[0], pos[1]
+        elif end.get("lat") is not None:
+            lat, lon = end["lat"], end["lon"]
+        elif noted and points:
+            lat, lon = points[-1][1], points[-1][2]
+        else:
+            lat, lon = None, None
+        place, _ = self._place(lat, lon)
+        if lat is not None and (not points or points[-1][1:] != [lat, lon]):
             points.append([round(end_ts), lat, lon])
-        soc_end = rules.trip_soc_end(self._soc(), self._state.get("charge"), trip.get("off_ts"))
+
+        def _now_or_noted(read, key):
+            value = None if noted else read()
+            return value if value is not None else end.get(key)
+
+        soc_end = rules.trip_soc_end(
+            _now_or_noted(self._soc, "soc"), self._state.get("charge"), trip.get("off_ts")
+        )
+        range_end = _now_or_noted(self._range_km, "range_km")
         record = {
             "car": self.car_id,
             "start_ts": trip["start_ts"],
@@ -691,7 +830,7 @@ class CarLogger:
             "soc_start": trip.get("soc_start"),
             "soc_end": soc_end,
             "range_start_km": trip.get("range_start_km"),
-            "range_end_km": self._range_km(),
+            "range_end_km": range_end,
             "start_lat": trip.get("start_lat"),
             "start_lon": trip.get("start_lon"),
             "end_lat": lat,

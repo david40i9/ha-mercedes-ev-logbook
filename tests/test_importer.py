@@ -356,3 +356,26 @@ async def test_import_matches_live_when_waiting_in_the_car_while_charging(ha, ca
     _, _, rep = await replay(ha, car, start)
     assert pick(rep, COMPARE_CHARGE) == pick(live, COMPARE_CHARGE)
     assert rep[0]["soc_end"] == 80
+
+
+async def test_import_matches_live_when_the_odometer_drops_out_mid_drive(ha, advance):
+    """Movement mode: a reading back from "unavailable" and higher is the car moving, in
+    the import as live, so the trip runs on to it."""
+    conf = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
+    entry = await add_car(ha, conf)
+    start = dt_util.utcnow()
+    await advance(minutes=1)
+    set_car(ha, odometer=1002)
+    await advance(minutes=1)
+    set_car(ha, pos=AWAY)
+    ha.states.async_set("sensor.car_odometer", "unavailable")
+    await advance(minutes=1)
+    set_car(ha, odometer=1005)
+    await advance(minutes=2)
+    set_car(ha, odometer=1006, soc=77)
+    await advance(minutes=5)
+    live = await trips(ha, entry)
+    assert [t["distance_km"] for t in live] == [6]
+    _, rep_t, _ = await replay(ha, entry, start)
+    assert pick(rep_t, COMPARE_TRIP) == pick(live, COMPARE_TRIP)
+    assert [t["end_ts"] - t["start_ts"] for t in rep_t] == [t["end_ts"] - t["start_ts"] for t in live]
