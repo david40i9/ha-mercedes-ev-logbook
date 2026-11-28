@@ -150,9 +150,10 @@ class CarLogger:
         self._charge_end_timer = None
         self._retry_timer = None
         self._plugs: dict[str, str] = {}  # plug sensor entity_id -> "AC" / "DC"
-        # The last odometer reading seen, so a reading that comes back higher after a
-        # spell of "unavailable" still counts as the car having moved.
+        # The last odometer reading seen, and when it went unavailable, so a reading that
+        # comes back higher after a short spell of that still counts as the car moving.
         self._odo_last_km: float | None = None
+        self._odo_lost_ts = 0.0
         # When this logger started watching (see the no-movement check).
         self._watch_from = 0.0
 
@@ -230,6 +231,8 @@ class CarLogger:
         trip = self._state.get("trip")
         odo = self._odo_km()
         self._odo_last_km = odo if odo is not None else (trip or {}).get("moved_odo_km")
+        if odo is None:
+            self._odo_lost_ts = self._watch_from
         self._resync()
         if self._state.get("unsaved"):
             self._schedule_write_retry(60)
@@ -361,6 +364,8 @@ class CarLogger:
             "range_km": self._range_km(),
             "odo_km": self._odo_km(),
         }
+        if not fill_only and now["odo_km"] is None:
+            end.pop("odo_km", None)  # an earlier reading isn't where it stopped
         for key, value in now.items():
             if value is not None and not (fill_only and end.get(key) is not None):
                 end[key] = value
@@ -460,8 +465,13 @@ class CarLogger:
         elif entity_id == self.conf[CONF_ODOMETER]:
             after = _to_km(_num(new), new)
             before = _to_km(_num(old), old)
-            if before is None:
-                before = self._odo_last_km  # back from "unavailable": compare with the last reading
+            if after is None and before is not None:
+                self._odo_lost_ts = time.time()
+            if before is None and (not moving_mode or time.time() - self._odo_lost_ts <= self._stop_seconds()):
+                # Back from "unavailable": compare with the last reading. Without an ignition
+                # sensor only after a short dropout: after a longer one, when the driving
+                # happened is unknown, so it's left as a missed trip.
+                before = self._odo_last_km
             if after is not None:
                 self._odo_last_km = after
             if self._state.get("ending") and after is not None:
@@ -710,6 +720,14 @@ class CarLogger:
             return
         pts.append([round(time.time()), lat, lon])
         trip["last_fix"] = fix
+        if (
+            "off_ts" in trip
+            and not trip.get("off_latest")
+            and trip["off_ts"] >= self._watch_from
+            and time.time() < trip["off_ts"] + self._stop_seconds()
+        ):
+            # The parking fix can arrive after the stop: the trip ends there.
+            trip.setdefault("end", {}).update(lat=lat, lon=lon)
         self._mark_moved(trip)
         self._save()
         self._watch_stale()
@@ -732,9 +750,10 @@ class CarLogger:
         end = trip.get("end") or {}
         odo_now = self._odo_km()
         # The last reading seen while the trip was watched. With HA running, every rise
-        # moves it on (late readings after the stop included), so a reading further on
-        # than this means the car was driven again while HA was down, after it was seen
-        # to stop. That drive is not this trip's: it shows as a missed trip.
+        # moves it on (late readings after the stop included), so if the odometer was
+        # noted at the stop, a reading further on than this means the car was driven
+        # again while HA was down. That drive is not this trip's: it shows as a missed
+        # trip, unless it's too short to be one, when it stays with this trip.
         seen = [v for v in (end.get("odo_km"), trip.get("moved_odo_km")) if v is not None]
         last_seen = max(seen) if seen else None
         drove_on = (
@@ -742,8 +761,8 @@ class CarLogger:
             and "off_ts" in trip
             and not trip.get("off_latest")
             and odo_now is not None
-            and last_seen is not None
-            and odo_now - last_seen > 2.0
+            and end.get("odo_km") is not None
+            and odo_now - last_seen >= gaps.gap_min_km(self.conf)
         )
         # A trip set apart was closed because the car drove on: what it reads now is the
         # new drive's, so the values noted when it stopped come first.
@@ -759,6 +778,8 @@ class CarLogger:
                 # didn't see it stop (off_latest), though: it may have driven on since,
                 # so wait for the odometer first.
                 odo_end = end.get("odo_km")
+            if odo_end is None and (force or self._end_tries >= END_RETRIES):
+                odo_end = trip.get("moved_odo_km")  # at least keep the distance seen
         odo_start = trip.get("odo_start_km")
         if odo_end is None and odo_start is not None and not force and self._end_tries < END_RETRIES:
             # The car's sensors are often unavailable for a while after a restart.
