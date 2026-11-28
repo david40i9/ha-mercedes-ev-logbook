@@ -4,14 +4,13 @@ What changed in each release, in plain words. The newest is at the top.
 
 ## 0.36.8 (28 November 2026)
 
-Fixes for long or badly timed gaps in the car's sensors, from a fourth review. Nothing to change in your setup: update and reload the page.
+Fixes for trips recorded wrongly when the car's data drops out. Update, then reload the page.
 
-- **A long mileage gap is a missed trip again.** Without an ignition sensor, a reading that came back hours later made a trip that took no time. On those cars only a gap no longer than the stop time now counts as driving, in the live log and when importing history.
-- **A mileage dropout at the end of a drive no longer cuts it short.** An older reading from mid-drive could stand in for the one at the end. The trip now waits for the mileage, and keeps what was seen if it doesn't come back.
-- **A restart after parking without the mileage keeps the whole drive.**
-- **A parking position that arrives late is used** as the end of the trip.
-- **Import history now warns you.** If you remove a car and add it again, running it replaces what was logged before you re-added it. This is intended; the action's description and the README now say so.
-- **A very short drive while Home Assistant was down is no longer lost.** One too short to show as a missed trip stays with the trip before.
+- Trips are no longer cut short, split or logged as taking no time after a gap in the mileage.
+- A late parking position is now used as the trip's end.
+- Very short drives made while Home Assistant was off are no longer lost.
+
+**Please note:** Import history replaces records. If you removed a car and added it again, it also replaces trips and charges logged before you re-added it. Back up `mb_logbook.db` first.
 
 ## 0.36.7 (28 November 2026)
 
