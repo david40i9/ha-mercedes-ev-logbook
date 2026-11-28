@@ -379,3 +379,17 @@ async def test_import_matches_live_when_the_odometer_drops_out_mid_drive(ha, adv
     _, rep_t, _ = await replay(ha, entry, start)
     assert pick(rep_t, COMPARE_TRIP) == pick(live, COMPARE_TRIP)
     assert [t["end_ts"] - t["start_ts"] for t in rep_t] == [t["end_ts"] - t["start_ts"] for t in live]
+
+
+async def test_import_does_not_make_an_instant_trip_from_a_long_odometer_gap(ha, advance):
+    conf = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
+    entry = await add_car(ha, conf)
+    start = dt_util.utcnow()
+    await advance(minutes=1)
+    ha.states.async_set("sensor.car_odometer", "unavailable")
+    await advance(hours=6)
+    set_car(ha, odometer=1100)
+    await advance(minutes=5)
+    assert await trips(ha, entry) == []
+    _, rep_t, _ = await replay(ha, entry, start)
+    assert rep_t == []
