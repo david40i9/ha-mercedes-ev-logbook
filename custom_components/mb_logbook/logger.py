@@ -467,9 +467,10 @@ class CarLogger:
             before = _to_km(_num(old), old)
             if after is None and before is not None:
                 self._odo_lost_ts = time.time()
-            if before is None and time.time() - self._odo_lost_ts <= self._stop_seconds():
-                # Back after a short dropout: compare with the last reading. After a longer
-                # one, when the driving happened is unknown: it's left as a missed trip.
+            if before is None and (not moving_mode or time.time() - self._odo_lost_ts <= self._stop_seconds()):
+                # Back from "unavailable": compare with the last reading. Without an ignition
+                # sensor only after a short dropout: after a longer one, when the driving
+                # happened is unknown, so it's left as a missed trip.
                 before = self._odo_last_km
             if after is not None:
                 self._odo_last_km = after

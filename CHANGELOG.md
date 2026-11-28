@@ -6,7 +6,7 @@ What changed in each release, in plain words. The newest is at the top.
 
 Fixes for long or badly timed gaps in the car's sensors, from a fourth review. Nothing to change in your setup: update and reload the page.
 
-- **A long mileage gap is a missed trip again.** Without an ignition sensor, a reading that came back hours later made a trip that took no time. Only a gap no longer than the stop time now counts as driving, in the live log and when importing history.
+- **A long mileage gap is a missed trip again.** Without an ignition sensor, a reading that came back hours later made a trip that took no time. On those cars only a gap no longer than the stop time now counts as driving, in the live log and when importing history.
 - **A mileage dropout at the end of a drive no longer cuts it short.** An older reading from mid-drive could stand in for the one at the end. The trip now waits for the mileage, and keeps what was seen if it doesn't come back.
 - **A restart after parking without the mileage keeps the whole drive.**
 - **A parking position that arrives late is used** as the end of the trip.
