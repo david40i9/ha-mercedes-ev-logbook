@@ -781,7 +781,7 @@ class LogbookDB:
             with self._conn:
                 cur = self._conn.execute(
                     "UPDATE charges SET unplugged_ts = ? WHERE car = ? AND unplugged_ts IS NULL "
-                    "AND connector IS NOT NULL AND end_ts >= ? AND start_ts <= ?",
+                    "AND (connector IS NOT NULL OR plugged_ts IS NOT NULL) AND end_ts >= ? AND start_ts <= ?",
                     (ts, car, since, ts),
                 )
             return cur.rowcount
