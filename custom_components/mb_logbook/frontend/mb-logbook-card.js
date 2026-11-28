@@ -1555,7 +1555,7 @@ class MBLogbookCard extends HTMLElement {
       ed.querySelector(".psv")?.addEventListener("click", save);
       ed.querySelector(".pn")?.addEventListener("keydown", (e) => e.key === "Enter" && save());
       ed.querySelector(".pdel")?.addEventListener("click", async () => {
-        if (!(await this._ask({ title: `Delete “${p.name}”?`, text: "Trips there will show as unnamed again.", ok: "Delete", danger: true }))) return;
+        if (!(await this._ask({ title: `Delete “${p.name}”?`, text: "Trips and charges there will show as unnamed again, and those charges lose their cost. Its charging rates and default trip type are kept, and come back if you name a place the same again.", ok: "Delete", danger: true }))) return;
         try {
           await this._hass.callWS({ type: "mb_logbook/place_delete", place_id: p.id });
         } catch (e) {
@@ -1837,7 +1837,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.36.6";
+const CARD_VERSION = "0.36.7";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

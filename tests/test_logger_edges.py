@@ -362,6 +362,8 @@ async def test_restart_with_every_sensor_unavailable_keeps_an_old_trip(ha, car, 
 
 
 async def test_restart_in_movement_mode_with_the_odometer_unavailable_waits_for_it(ha, advance):
+    """Without an ignition sensor a restart can't tell whether the car drove on while HA
+    was down, so the trip waits for the odometer rather than trusting the last reading."""
     conf = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
     entry = await add_car(ha, conf)
     set_car(ha, odometer=1004)
@@ -375,6 +377,7 @@ async def test_restart_in_movement_mode_with_the_odometer_unavailable_waits_for_
     await advance(minutes=1)
     [t] = await trips(ha, entry)
     assert t["distance_km"] == 9
+    assert (t["end_lat"], t["end_lon"]) == AWAY
 
 
 async def test_an_odometer_that_never_comes_back_ends_the_trip_after_half_an_hour(ha, car, advance):
@@ -601,3 +604,154 @@ async def test_a_missed_trip_isnt_logged_while_a_trip_is_unsaved(ha, car, advanc
     rows = await trips(ha, car)
     assert sorted(t["distance_km"] for t in rows) == [5, 8, 12]
     assert not any(t.get("gap") for t in rows)
+
+
+# ----- 0.36.7: the third review --------------------------------------------------------------
+
+async def stop_with_no_odometer(ha, advance) -> None:
+    """Drive to AWAY and switch off while the odometer is unavailable, then wait past the stop time."""
+    set_car(ha, ignition="4")
+    await advance(minutes=10)
+    set_car(ha, odometer=1010, pos=AWAY, soc=70)
+    await advance(minutes=1)
+    ha.states.async_set("sensor.car_odometer", "unavailable")
+    set_car(ha, ignition="0")
+    await advance(minutes=4)  # past the stop time, waiting for the odometer
+    set_car(ha, ignition="4")  # sets off again
+
+
+async def test_a_trip_set_apart_ends_where_it_stopped(ha, car, advance):
+    await stop_with_no_odometer(ha, advance)
+    await advance(minutes=10)
+    set_car(ha, pos=HOME, soc=55)  # the new drive gets home before the odometer is back
+    await advance(minutes=1)
+    set_car(ha, odometer=1010)
+    await advance(minutes=1)
+    set_car(ha, odometer=1025, ignition="0")
+    await advance(minutes=4)
+    first, second = sorted(await trips(ha, car), key=lambda t: t["start_ts"])
+    assert (first["end_lat"], first["end_lon"]) == AWAY
+    assert first["soc_end"] == 70
+    assert first["distance_km"] == 10
+    assert second["distance_km"] == 15 and second["soc_end"] == 55
+
+
+async def test_two_drives_with_no_odometer_between_them_are_one_trip_not_none(ha, car, advance):
+    await stop_with_no_odometer(ha, advance)
+    await advance(minutes=10)
+    set_car(ha, pos=HOME, ignition="0")
+    await advance(minutes=4)  # the second drive ends too, still without the odometer
+    set_car(ha, odometer=1025)
+    await advance(minutes=1)
+    [t] = await trips(ha, car)
+    assert t["distance_km"] == 25
+    assert (t["end_lat"], t["end_lon"]) == HOME
+
+
+async def test_an_old_restart_time_is_forgotten_once_the_car_drives_on(ha, advance):
+    """Movement mode: a quick restart, an hour more driving, then a jump in the odometer
+    after a signal gap at the end. The trip still ends at its last movement."""
+    conf = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
+    entry = await add_car(ha, conf)
+    set_car(ha, odometer=1004)
+    await advance(minutes=1)
+    set_car(ha, odometer=1005, pos=AWAY)
+    await ha.async_block_till_done()
+    await restart(ha, entry)
+    for i in range(30):
+        await advance(minutes=2)
+        set_car(ha, odometer=1005 + i + 1)
+    ha.states.async_set("sensor.car_odometer", "unavailable")
+    await advance(minutes=1)
+    set_car(ha, odometer=1038)  # back, 3 km on: not seen as movement
+    await advance(minutes=4)
+    [t] = await trips(ha, entry)
+    assert t["distance_km"] == 38
+    assert t["distance_km"] / ((t["end_ts"] - t["start_ts"]) / 3600) < 100
+
+
+# ----- 0.36.7: found by the random days (test_scenarios.py) ----------------------------------
+
+async def test_an_odometer_back_from_unavailable_and_higher_counts_as_moving(ha, advance):
+    """Movement mode: the trip runs on to the reading after the gap, not to the one before."""
+    conf = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
+    entry = await add_car(ha, conf)
+    set_car(ha, odometer=1002, pos=AWAY)
+    await advance(minutes=1)
+    ha.states.async_set("sensor.car_odometer", "unavailable")
+    await advance(minutes=1)
+    set_car(ha, odometer=1005)
+    await advance(minutes=2)
+    set_car(ha, odometer=1006, pos=HOME)
+    for _ in range(5):
+        await advance(minutes=1)
+    [t] = await trips(ha, entry)
+    assert t["distance_km"] == 6
+    assert t["end_ts"] - t["start_ts"] == 240
+
+
+async def test_a_drive_while_ha_was_down_after_the_car_stopped_is_a_missed_trip(ha, car, advance):
+    """It switched off at AWAY, HA went down within the stop time, and the car was driven
+    12 km before HA came back: that drive is not added to the trip that had ended."""
+    set_car(ha, ignition="4")
+    await advance(minutes=10)
+    set_car(ha, odometer=1010, pos=AWAY, soc=70)
+    await advance(minutes=1)
+    set_car(ha, ignition="0")
+    await advance(minutes=1)
+
+    def drive_while_down():
+        set_car(ha, odometer=1022, pos=HOME, soc=60)
+        ha.states.async_set("sensor.car_ignition", "unavailable")
+
+    await ha.config_entries.async_unload(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(minutes=40)
+    await restart(ha, car, drive_while_down)
+    set_car(ha, ignition="0")
+    for _ in range(5):
+        await advance(minutes=1)
+    set_car(ha, ignition="4")
+    await advance(minutes=2)
+    set_car(ha, odometer=1025, pos=AWAY)
+    set_car(ha, ignition="0")
+    for _ in range(5):
+        await advance(minutes=1)
+    rows = sorted(await trips(ha, car), key=lambda t: t["odo_start_km"])
+    assert [(t["distance_km"], bool(t.get("gap"))) for t in rows] == [(10, False), (12, True), (3, False)]
+    first = rows[0]
+    assert (first["end_lat"], first["end_lon"]) == AWAY
+    assert first["soc_end"] == 70
+
+
+async def test_after_a_restart_the_car_driving_on_unseen_ends_the_trip_by_the_restart(ha, car, advance):
+    """HA went down mid-drive and came back an hour later with the car 20 km on and the
+    ignition still on: the trip ends by the restart, not at the last movement seen (which
+    would make 20 km in a minute)."""
+    set_car(ha, ignition="4")
+    await advance(minutes=1)
+    set_car(ha, odometer=1002, pos=AWAY)
+    await advance(minutes=1)
+
+    def driven_on():
+        ha.states.async_set("sensor.car_odometer", "unavailable")
+        ha.states.async_set("sensor.car_ignition", "unavailable")
+
+    await ha.config_entries.async_unload(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(hours=1)
+    await restart(ha, car, driven_on)
+    await advance(minutes=1)
+    set_car(ha, odometer=1022, pos=HOME)
+    set_car(ha, ignition="4")
+    await ha.async_block_till_done()
+    await advance(minutes=2)
+    set_car(ha, odometer=1024, pos=AWAY)
+    set_car(ha, ignition="0")
+    for _ in range(5):
+        await advance(minutes=1)
+    rows = sorted(await trips(ha, car), key=lambda t: t["start_ts"])
+    assert sum(t["distance_km"] for t in rows) == 24
+    for t in rows:
+        hours = max(t["end_ts"] - t["start_ts"], 60) / 3600
+        assert t["distance_km"] / hours < 100, [(r["start_ts"], r["end_ts"], r["distance_km"]) for r in rows]

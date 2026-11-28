@@ -267,8 +267,12 @@ async def ws_place_labels(hass: HomeAssistant, connection, msg: dict[str, Any]) 
     visited = await hass.async_add_executor_job(db.visited_locations)
     defaults = await hass.async_add_executor_job(db.place_labels)
     seen = {v["location"] for v in visited}
-    for loc in defaults:  # defaults for places with no trips in the log yet
-        if loc not in seen:
+    # Defaults for places and zones with no trips in the log yet. A default left by a
+    # deleted place is kept (it comes back if the place does) but not listed.
+    places = {p["name"] for p in await hass.async_add_executor_job(db.places)}
+    zones = {z.name for z in hass.states.async_all("zone")}
+    for loc in defaults:
+        if loc not in seen and (loc in places or loc in zones):
             visited.append({"location": loc, "visits": 0})
     # Names of the cars' home zones: the card asks before giving these a default,
     # since nearly every trip starts or ends at home.
@@ -691,8 +695,7 @@ async def ws_place_save(hass: HomeAssistant, connection, msg: dict[str, Any]) ->
 @websocket_api.async_response
 async def ws_place_delete(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
     db = hass.data[DOMAIN]["db"]
-    zones = {z.name.casefold() for z in hass.states.async_all("zone")}
-    await hass.async_add_executor_job(db.delete_place, msg["place_id"], zones)
+    await hass.async_add_executor_job(db.delete_place, msg["place_id"])
     _refresh_all(hass)
     connection.send_result(msg["id"], {"deleted": msg["place_id"]})
 

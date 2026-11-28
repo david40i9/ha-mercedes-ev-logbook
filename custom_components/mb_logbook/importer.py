@@ -73,6 +73,7 @@ class _Replay:
         self.charges: list[dict[str, Any]] = []
         self.stop = float(self.conf.get(CONF_STOP_MINUTES, DEFAULT_STOP_MINUTES)) * 60
         self.min_km = float(self.conf.get(CONF_MIN_DISTANCE, DEFAULT_MIN_DISTANCE_KM))
+        self.odo_last_km: float | None = None  # the last odometer reading, across "unavailable"
 
     # value helpers from the replayed "current" states
     def _val(self, key: str) -> float | None:
@@ -260,14 +261,21 @@ class _Replay:
             self.end_trip()
         old = self.cur.get(eid)
         self.cur[eid] = st
+        odo_rose, odo_before = False, None
+        if eid == c[CONF_ODOMETER]:
+            # As live: a reading back from "unavailable" is compared with the last one.
+            a = _to_km(_num(st), st)
+            b = _to_km(_num(old), old)
+            odo_before = b if b is not None else self.odo_last_km
+            odo_rose = odo_before is not None and a is not None and a > odo_before
+            if a is not None:
+                self.odo_last_km = a
         # The car moved: the tracker jumped, or its trip counter went up.
         moved = (eid == c[CONF_TRACKER] and _moved_m(old, st) >= MOVE_TRIGGER_M) or (
             eid == c.get(CONF_TRIP_DISTANCE) and (_num(st) or 0) > (_num(old) or 0)
         )
         if c.get(CONF_IGNITION):
-            if not moved and eid == c[CONF_ODOMETER]:
-                b, a = _num(old), _num(st)
-                moved = b is not None and a is not None and a > b  # the live logger's rule
+            moved = moved or odo_rose  # the live logger's rule
             if moved:
                 ign = self.cur.get(c[CONF_IGNITION])
                 if self.trip is None and ign is not None and ign.state not in IGNITION_OFF and ign.state not in UNKNOWN_STATES:
@@ -277,14 +285,10 @@ class _Replay:
                     self._freeze_charge_soc()
         else:
             # No ignition sensor: the same movement rules as the live logger.
-            odo_before = None
-            if not moved and eid == c[CONF_ODOMETER]:
-                b, a = _num(old), _num(st)
-                if b is not None and a is not None and a > b:
-                    moved, odo_before = True, _to_km(b, old)
+            moved = moved or odo_rose
             if moved:
                 if self.trip is None:
-                    self.start_trip(ts, odo_before)
+                    self.start_trip(ts, odo_before if odo_rose else None)
                 self.trip["off_ts"] = ts
                 self._freeze_charge_soc()
         if eid == c.get(CONF_IGNITION):
