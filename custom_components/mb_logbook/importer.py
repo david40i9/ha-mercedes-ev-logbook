@@ -74,6 +74,7 @@ class _Replay:
         self.stop = float(self.conf.get(CONF_STOP_MINUTES, DEFAULT_STOP_MINUTES)) * 60
         self.min_km = float(self.conf.get(CONF_MIN_DISTANCE, DEFAULT_MIN_DISTANCE_KM))
         self.odo_last_km: float | None = None  # the last odometer reading, across "unavailable"
+        self.odo_lost_ts = 0.0  # when it went unavailable
 
     # value helpers from the replayed "current" states
     def _val(self, key: str) -> float | None:
@@ -263,10 +264,14 @@ class _Replay:
         self.cur[eid] = st
         odo_rose, odo_before = False, None
         if eid == c[CONF_ODOMETER]:
-            # As live: a reading back from "unavailable" is compared with the last one.
+            # As live: a reading back after a short dropout is compared with the last one.
             a = _to_km(_num(st), st)
             b = _to_km(_num(old), old)
-            odo_before = b if b is not None else self.odo_last_km
+            if a is None and b is not None:
+                self.odo_lost_ts = ts
+            odo_before = b
+            if b is None and ts - self.odo_lost_ts <= self.stop:
+                odo_before = self.odo_last_km
             odo_rose = odo_before is not None and a is not None and a > odo_before
             if a is not None:
                 self.odo_last_km = a
