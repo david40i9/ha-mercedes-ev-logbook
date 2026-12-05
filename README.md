@@ -8,6 +8,7 @@
   A permanent trip, mileage, charging and battery logbook for Mercedes-Benz electric cars in Home Assistant.
 </p>
 
+<!-- ha-marketplace:exclude-start -->
 <p align="center">
   <a href="https://github.com/david40i9/ha-mercedes-ev-logbook/releases"><img src="https://img.shields.io/github/v/release/david40i9/ha-mercedes-ev-logbook?style=flat-square&label=release" alt="release"></a>
   <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=david40i9&repository=ha-mercedes-ev-logbook&category=integration"><img src="https://img.shields.io/badge/HACS-default-41BDF5?style=flat-square" alt="HACS default"></a>
@@ -15,6 +16,7 @@
   <img src="https://img.shields.io/badge/Home%20Assistant-2026.3%2B-18BCF2?style=flat-square" alt="Home Assistant 2026.3+">
   <a href="https://github.com/david40i9/ha-mercedes-ev-logbook/blob/main/LICENSE"><img src="https://img.shields.io/badge/licence-MIT-97CA00?style=flat-square" alt="MIT licence"></a>
 </p>
+<!-- ha-marketplace:exclude-end -->
 
 <p align="center">
   Built on <a href="https://github.com/ReneNulschDE/mbapi2020">MercedesME 2020 (mbapi2020)</a> by <a href="https://github.com/ReneNulschDE">@ReneNulschDE</a>. Thank you, René!
@@ -39,7 +41,7 @@ It reads your car from René's integration and never talks to Mercedes itself. E
 | ⚡ **Charging** | Every session with kWh, peak power and cost, from your own rates per place (with an optional off-peak window) or a live price sensor; rate history keeps old costs right |
 | 🏷️ **Mileage claims** | Business / Commute / Personal labels, a default label per place, column filters, mileage by label and CSV export |
 | 📍 **Your own places** | Name any stop with a draggable, resizable circle; the name reaches back through all your history |
-| 🔥 **Where you go** | A heat map of every stop: by month, 3 months, year or all time |
+| 🔥 **Where you go** | Every route, and a heat map of every stop, for any month, 3 months, year or all time |
 | 🔋 **Battery health** | The range the car predicts at 100%, month by month |
 | 🌡️ **Efficiency vs temperature** | How much winter really costs you, from Home Assistant's own weather |
 | 🕘 **Your past trips too** | On install it rebuilds earlier trips and charges from Home Assistant's history |
@@ -60,7 +62,7 @@ It reads your car from René's integration and never talks to Mercedes itself. E
 
 <img src="https://raw.githubusercontent.com/david40i9/ha-mercedes-ev-logbook/main/docs/images/name-place.png" alt="Naming a place: map with a resizable circle and suggested business names">
 
-**Where you go:** a heat map of every stop, for a month, 3 months, a year or all time. Places you visit most glow hottest.
+**Where you go:** the routes you drove and a heat map of every stop, side by side, for any month, 3 months, year or all time (step back with the arrows). Places you visit most glow hottest.
 
 <img src="https://raw.githubusercontent.com/david40i9/ha-mercedes-ev-logbook/main/docs/images/heatmap.png" alt="Heat map of stops on the overview page (demo data)">
 
@@ -74,7 +76,12 @@ It reads your car from René's integration and never talks to Mercedes itself. E
 
 ## Install
 
+**Home Assistant 2026.11 and later:** go to **Settings → Marketplace**, search for **Mercedes EV Logbook** and select **Install**. Its setup opens straight away (no restart needed for a first install): pick your car.
+
+<!-- ha-marketplace:exclude-start -->
 [![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=david40i9&repository=ha-mercedes-ev-logbook&category=integration)
+
+**Home Assistant 2026.3 to 2026.10, with HACS:**
 
 1. In **HACS**, search for **Mercedes EV Logbook** (or use the button above).
 2. Select **Download**, then restart Home Assistant.
@@ -85,6 +92,7 @@ It reads your car from René's integration and never talks to Mercedes itself. E
 
 Download `mb_logbook.zip` from the latest [release](https://github.com/david40i9/ha-mercedes-ev-logbook/releases), unzip it into `config/custom_components/mb_logbook` and restart Home Assistant.
 </details>
+<!-- ha-marketplace:exclude-end -->
 
 The **Mercedes EV Logbook** page appears in the sidebar, and the card is registered for your dashboards automatically.
 
@@ -199,7 +207,7 @@ Things that connect out but are not this integration:
 - **Your car's data** comes from René's [mbapi2020](https://github.com/ReneNulschDE/mbapi2020) integration, which is what talks to Mercedes. This integration only reads the entities it creates in Home Assistant.
 - **Route and heat maps** use Home Assistant's own map component, so the tiles come from wherever your Home Assistant gets its map tiles (since 2026.9, its [Map tiles](https://www.home-assistant.io/integrations/map_tiles/) integration, from the OpenStreetMap Foundation's servers).
 - **Outside temperature** is read from a Home Assistant entity (your weather integration by default). This integration doesn't fetch the weather itself.
-- **Installing and updating** downloads the files from GitHub, through HACS or by hand.
+- **Installing and updating** downloads the files from GitHub, through the Marketplace (HACS before 2026.11) or by hand.
 
 ## Privacy
 

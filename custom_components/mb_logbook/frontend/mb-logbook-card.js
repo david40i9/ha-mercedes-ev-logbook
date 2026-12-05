@@ -1569,6 +1569,12 @@ class MBLogbookCard extends HTMLElement {
   async _ensureMap() {
     if (customElements.get("ha-map")) return true;
     try {
+      if (!window.loadCardHelpers) {
+        // Only defined once a dashboard has loaded; the sidebar page can open first.
+        const resolver = customElements.get("partial-panel-resolver");
+        const routes = resolver && document.createElement("partial-panel-resolver")._getRoutes([{ component_name: "lovelace", url_path: "mbl-tmp" }]);
+        await routes?.routes?.["mbl-tmp"]?.load?.();
+      }
       const helpers = await window.loadCardHelpers();
       helpers.createCardElement({ type: "map", entities: ["zone.home"] });
       await Promise.race([customElements.whenDefined("ha-map"), new Promise((r) => setTimeout(r, 5000))]);
@@ -1837,7 +1843,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.36.8";
+const CARD_VERSION = "0.37.0";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

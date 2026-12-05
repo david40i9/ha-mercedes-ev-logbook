@@ -284,7 +284,6 @@ async def test_import_drops_a_short_ignition_blip(ha, car, advance):
     assert counts["trips"] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Open item L4: the import credits each car the whole shared meter step")
 async def test_import_splits_a_shared_meter_like_the_live_logger(ha, advance):
     from .conftest import base_states
 
@@ -310,7 +309,7 @@ async def test_import_splits_a_shared_meter_like_the_live_logger(ha, advance):
     [live] = await charges(ha, a)
     assert live["kwh_meter"] == 7.5
     _, _, rep = await replay(ha, a, start)
-    assert rep[0]["kwh_meter"] == 7.5  # today: 10.0
+    assert rep[0]["kwh_meter"] == 7.5
 
 
 async def test_import_matches_live_when_driving_off_before_a_charge_closes(ha, car, advance):

@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_HOME_ZONE,
     DEFAULT_MIN_DISTANCE_KM,
     DEFAULT_STOP_MINUTES,
+    DOMAIN,
     IGNITION_OFF,
     UNKNOWN_STATES,
 )
@@ -75,6 +76,9 @@ class _Replay:
         self.min_km = float(self.conf.get(CONF_MIN_DISTANCE, DEFAULT_MIN_DISTANCE_KM))
         self.odo_last_km: float | None = None  # the last odometer reading, across "unavailable"
         self.odo_lost_ts = 0.0  # when it went unavailable
+        # Replays of the other cars on the same home meter, fed the same moments,
+        # so a shared meter step is split as the live logger splits it.
+        self.peers: list[_Replay] = []
 
     # value helpers from the replayed "current" states
     def _val(self, key: str) -> float | None:
@@ -246,6 +250,28 @@ class _Replay:
         # Same park, now charged; drain is measured from the end of the charge.
         self.park = rules.after_charge(self.park, c.get("off_ts", c["last_ts"]), soc_end)
 
+    def home_charge_power(self) -> float | None:
+        """The live logger's ``_home_charge_power``, from the replayed states."""
+        c = self.charge
+        if c is None or not c["at_home"]:
+            return None
+        if "off_ts" in c:
+            return 0.0
+        if self.conf.get(CONF_CHARGE_POWER):
+            return self._val(CONF_CHARGE_POWER) or 0.0
+        return 1.0
+
+    def meter_share(self) -> float:
+        """The live logger's ``_meter_share``: cars on one meter split it by power."""
+        mine = self.home_charge_power()
+        if mine is None:
+            return 0.0
+        powers = [mine] + [p for p in (o.home_charge_power() for o in self.peers) if p is not None]
+        if len(powers) == 1:
+            return 1.0
+        total = sum(powers)
+        return mine / total if total > 0 else 1.0 / len(powers)
+
     # ----- driver -----
     def feed(self, ts: float, eid: str, st: State) -> None:
         if self.trip and "off_ts" in self.trip and ts >= self.trip["off_ts"] + self.stop:
@@ -357,6 +383,7 @@ class _Replay:
                 o = _num(old)
             step = rules.meter_step(o, n, ts - self.charge.get("meter_last_ts", ts))
             self.charge["meter_last"], self.charge["meter_last_ts"] = n, ts
+            step *= self.meter_share()
             if step <= 0:
                 return
             self.charge["kwh_meter"] += step
@@ -386,30 +413,59 @@ async def async_import_history(
         CONF_TRIP_DISTANCE, CONF_CHARGING, CONF_CHARGER_ENERGY, CONF_PRICE,
         CONF_CHARGE_POWER,
     )
-    ids = [conf[k] for k in keys if conf.get(k)]
+
+    def ids_of(c: dict[str, Any]) -> list[str]:
+        return [c[k] for k in keys if c.get(k)]
+
+    ids = ids_of(conf)
     temp_id = temp_source(hass, conf)
     if temp_id:
         ids.append(temp_id)
+
+    replay = _Replay(logger)
+    replay.temp_id = temp_id
+    # Other cars charging from the same home meter (two cars on one wallbox). They
+    # are replayed alongside, only so this car takes its share of each meter step.
+    meter = conf.get(CONF_CHARGER_ENERGY)
+    feeds: list[tuple[_Replay, set[str]]] = []
+    if meter:
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+            other = entry.runtime_data
+            if (
+                not isinstance(other, CarLogger) or other is logger
+                or other.conf.get(CONF_CHARGER_ENERGY) != meter
+                or other.conf.get(CONF_CHARGING) == conf.get(CONF_CHARGING)  # the same car
+            ):
+                continue
+            peer = _Replay(other)
+            replay.peers.append(peer)
+            feeds.append((peer, set(ids_of(other.conf))))
+    feeds.append((replay, set(ids)))
+    # This car's own entities first and in their usual order: updates at the same
+    # moment are replayed in this order.
+    all_ids = list(dict.fromkeys([*ids, *(i for r in replay.peers for i in ids_of(r.conf))]))
+
     start = cutoff - timedelta(days=days)
-    states = await get_instance(hass).async_add_executor_job(_fetch, hass, start, cutoff, ids)
+    states = await get_instance(hass).async_add_executor_job(_fetch, hass, start, cutoff, all_ids)
 
     events: list[tuple[float, int, str, State]] = []
     # Priority keeps simultaneous updates in a sensible order: values first,
     # then ignition/charging, so a trip starts with the values of that moment.
-    prio = {conf[k]: 0 for k in keys if conf.get(k)}
-    if conf.get(CONF_IGNITION):
-        prio[conf[CONF_IGNITION]] = 1
-    if conf.get(CONF_CHARGING):
-        prio[conf[CONF_CHARGING]] = 1
+    prio = {i: 0 for i in all_ids}
+    for r, _ in feeds:
+        for k in (CONF_IGNITION, CONF_CHARGING):
+            if r.conf.get(k):
+                prio[r.conf[k]] = 1
     for eid, rows in states.items():
         for st in rows:
             events.append((st.last_updated.timestamp(), prio.get(eid, 0), eid, st))
     events.sort(key=lambda e: (e[0], e[1]))
 
-    replay = _Replay(logger)
-    replay.temp_id = temp_id
     for ts, _, eid, st in events:
-        replay.feed(ts, eid, st)
+        # The other cars first, so a meter step sees them as they are at that moment.
+        for r, f in feeds:
+            if eid in f:
+                r.feed(ts, eid, st)
     # Close anything that had finished before the cut-off.
     end_ts = cutoff.timestamp()
     if replay.trip and "off_ts" in replay.trip and end_ts >= replay.trip["off_ts"] + replay.stop:
@@ -419,7 +475,7 @@ async def async_import_history(
 
     # Replace only what the recorder could rebuild. Older rows may be all that's left
     # of them, so they stay, and with no history at all nothing is deleted.
-    first_ts = next((ts for ts, _, eid, _ in events if eid != temp_id), None)
+    first_ts = next((ts for ts, _, eid, _ in events if eid in ids and eid != temp_id), None)
     if first_ts is None:
         _LOGGER.info("%s: no recorded history before the cut-off, so the log is unchanged", logger.car_id)
     else:
