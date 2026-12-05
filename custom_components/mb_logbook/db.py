@@ -262,6 +262,28 @@ def match_place(places: list[dict[str, Any]], lat: float | None, lon: float | No
     return best
 
 
+
+def _thin(points: list, most: int | None) -> list:
+    """At most ``most`` evenly spaced points, keeping the first and the last."""
+    if not most or len(points) <= most:
+        return points
+    last = len(points) - 1
+    return [points[round(i * last / (most - 1))] for i in range(most)]
+
+
+# The odometer may report whole miles, so a replayed trip can differ a little at each end.
+DELETED_SPAN_TOLERANCE_KM = 0.5
+
+
+def _was_deleted(trip: dict[str, Any], spans: list[tuple[float, float]]) -> bool:
+    """Whether a replayed trip lies within the odometer span of a trip the user deleted."""
+    a, b = trip.get("odo_start_km"), trip.get("odo_end_km")
+    if a is None or b is None:
+        return False
+    tol = DELETED_SPAN_TOLERANCE_KM
+    return any(lo - tol <= a and b <= hi + tol for lo, hi in spans)
+
+
 class LogbookDB:
     """Thin synchronous wrapper; call through hass.async_add_executor_job."""
 
@@ -688,15 +710,21 @@ class LogbookDB:
             return None
         return rows[0]["car"], json.loads(rows[0]["points"] or "[]")
 
-    def routes(self, car: str, start_ts: float, end_ts: float, limit: int = 300) -> list[dict[str, Any]]:
-        """Route points of every trip in a period (for an all-trips map)."""
+    def routes(
+        self, car: str, start_ts: float, end_ts: float, limit: int = 300, max_points: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Route points of every trip in a period (for an all-trips map), newest first.
+
+        With ``max_points``, a longer route keeps evenly spaced points, always with its
+        first and last.
+        """
         rows = self._exec(
             "SELECT id, start_ts, points FROM trips WHERE car = ? AND start_ts >= ? AND start_ts < ? "
             "ORDER BY start_ts DESC LIMIT ?",
             (car, start_ts, end_ts, limit),
         )
         return [
-            {"id": r["id"], "start_ts": r["start_ts"], "points": json.loads(r["points"] or "[]")}
+            {"id": r["id"], "start_ts": r["start_ts"], "points": _thin(json.loads(r["points"] or "[]"), max_points)}
             for r in rows
         ]
 
@@ -834,12 +862,22 @@ class LogbookDB:
     def replace_between(
         self, car: str, start_ts: float, end_ts: float, trips: list[dict[str, Any]], charges: list[dict[str, Any]]
     ) -> None:
-        """Swap in imported history: drop this car's rows in the window, insert new ones."""
-        trip_rows = [_trip_row(t) for t in trips]
+        """Swap in imported history: drop this car's rows in the window, insert new ones.
+
+        A replayed trip the user had deleted (its odometer span is in ``deleted_spans``)
+        stays deleted.
+        """
         charge_rows = [_charge_row(c) for c in charges]
         with self._lock:
             assert self._conn is not None
             with self._conn:  # one transaction
+                spans = [
+                    (r["odo_start_km"], r["odo_end_km"])
+                    for r in self._conn.execute(
+                        "SELECT odo_start_km, odo_end_km FROM deleted_spans WHERE car = ?", (car,)
+                    )
+                ]
+                trip_rows = [_trip_row(t) for t in trips if not _was_deleted(t, spans)]
                 window = (car, start_ts, end_ts)
                 self._conn.execute("DELETE FROM trips WHERE car = ? AND start_ts >= ? AND start_ts < ?", window)
                 self._conn.execute("DELETE FROM charges WHERE car = ? AND start_ts >= ? AND start_ts < ?", window)

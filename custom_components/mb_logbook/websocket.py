@@ -606,6 +606,9 @@ def _history(hass: HomeAssistant, start, entity_id: str) -> list:
         vol.Required("entry_id"): str,
         vol.Required("start"): vol.Coerce(float),
         vol.Optional("end"): vol.Coerce(float),
+        # A long period on the maps: more routes, each thinned to fewer points.
+        vol.Optional("limit", default=300): vol.All(int, vol.Range(min=1, max=2000)),
+        vol.Optional("max_points"): vol.All(int, vol.Range(min=2, max=10000)),
     }
 )
 @websocket_api.async_response
@@ -613,7 +616,8 @@ async def ws_routes(hass: HomeAssistant, connection, msg: dict[str, Any]) -> Non
     entry = _car(hass, msg["entry_id"])
     logger = entry.runtime_data
     rows = await hass.async_add_executor_job(
-        logger.db.routes, logger.car_id, msg["start"], msg.get("end", time.time() + 86400)
+        logger.db.routes, logger.car_id, msg["start"], msg.get("end", time.time() + 86400),
+        msg["limit"], msg.get("max_points"),
     )
     connection.send_result(msg["id"], rows)
 

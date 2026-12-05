@@ -2,6 +2,17 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.37.0 (December 2026)
+
+The maps on the logbook page, and two fixes for Import history. Update, then reload the page.
+
+- **The maps show without a detour.** When the Home Assistant app opened straight on the logbook page, the maps stayed blank until you had visited a dashboard such as Maps. They now load on their own. Thanks to @snapet for reporting it (#38).
+- **One date picker for both maps.** The routes map and the "Where you go" heat map now sit side by side under one picker: a month, 3 months, a year or all time, with arrows to step back and forward. Before, the routes only showed this month. A long period shows up to the latest 1000 routes, drawn a little simpler so the map stays quick.
+- **No more big dots on the routes.** The map put a dot on every recorded point of a route, which buried the routes on a phone. The routes are now plain lines. Thanks to @snapet for the idea (#39).
+- **Two cars on one home charger.** If two cars share a home energy meter, Import history now splits the meter between them by charging power, as the live log does. Before, a night when both cars charged was counted in full for each car. If you already imported history for a second car, run Import history for it again to correct its charges.
+- **A deleted trip stays deleted.** Running Import history again brought back trips you had deleted. They now stay deleted.
+- **Ready for the Marketplace.** The integration now says what it is for (cars and EV charging), and the install steps start with Settings › Marketplace on Home Assistant 2026.11 and later.
+
 ## 0.36.8 (28 November 2026)
 
 Fixes for trips recorded wrongly when the car's data drops out. Update, then reload the page.

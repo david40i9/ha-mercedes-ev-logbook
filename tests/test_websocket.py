@@ -370,3 +370,48 @@ async def test_an_impossible_rate_date_says_so(ha, car, ws):
     bad = await ws("rate_save", location="Home", valid_from="2026-02-30", rate=0.3)
     assert bad["error"]["code"] == "invalid_format"
     assert "isn't a date" in bad["error"]["message"]
+
+
+async def test_reimport_keeps_a_deleted_trip_deleted(ha, car, ws, advance):
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.mb_logbook.importer import async_import_history
+
+    await drive(ha, advance, km=10)
+    await async_wait_recording_done(ha)
+    [t] = await trips(ha, car)
+    assert (await ws("delete_trip", trip_id=t["id"]))["success"]
+    await async_import_history(ha, car.runtime_data, dt_util.utcnow(), days=1)
+    assert await trips(ha, car) == []
+
+
+async def test_reimport_still_rebuilds_a_trip_that_was_not_deleted(ha, car, ws, advance):
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.mb_logbook.importer import async_import_history
+
+    await drive(ha, advance, km=10)
+    [first] = await trips(ha, car)
+    await drive(ha, advance, km=10)
+    await async_wait_recording_done(ha)
+    assert (await ws("delete_trip", trip_id=first["id"]))["success"]
+    await async_import_history(ha, car.runtime_data, dt_util.utcnow(), days=1)
+    left = await trips(ha, car)
+    assert [round(t["distance_km"]) for t in left] == [10]
+    assert left[0]["odo_start_km"] != first["odo_start_km"]
+
+
+async def test_routes_for_a_long_period_are_thinned(ha, car, ws, advance):
+    from custom_components.mb_logbook.db import _thin
+
+    pts = [[i, 52 + i / 1000, -1.0] for i in range(100)]
+    assert _thin(pts, None) == pts and _thin(pts, 200) == pts
+    few = _thin(pts, 5)
+    assert len(few) == 5 and few[0] == pts[0] and few[-1] == pts[-1]
+    await drive(ha, advance)
+    await drive(ha, advance)
+    eid = car.entry_id
+    assert len((await ws("routes", entry_id=eid, start=0, limit=1))["result"]) == 1
+    [r, _] = (await ws("routes", entry_id=eid, start=0, max_points=2))["result"]
+    assert len(r["points"]) <= 2
+    assert not (await ws("routes", entry_id=eid, start=0, limit=5000))["success"]

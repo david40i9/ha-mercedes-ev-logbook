@@ -4,6 +4,8 @@
  * is loaded from outside Home Assistant. */
 
 const KM_PER_MI = 1.609344;
+// The most routes the maps fetch for a period longer than a month.
+const ROUTE_LIMIT = 1000;
 const ROUTE_COLOURS = ["#89b4fa", "#a6e3a1", "#fab387", "#cba6f7", "#f9e2af", "#94e2d5", "#f38ba8", "#74c7ec"];
 
 // Material Design Icons paths, drawn inline (as in the card).
@@ -29,6 +31,49 @@ const LABEL_SLOTS = { Business: 1, Commute: 2, Personal: 3 };
 const escp = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+/**
+ * Home Assistant only defines window.loadCardHelpers once a dashboard has loaded
+ * (until its frontend sets it at start-up). The app can open straight on this page,
+ * so load the dashboard code ourselves when it isn't there yet.
+ */
+async function loadCardHelpersOnce() {
+  if (window.loadCardHelpers) return;
+  try {
+    const resolver = customElements.get("partial-panel-resolver");
+    const routes = resolver && document.createElement("partial-panel-resolver")._getRoutes([{ component_name: "lovelace", url_path: "mbl-tmp" }]);
+    await routes?.routes?.["mbl-tmp"]?.load?.();
+    await Promise.race([customElements.whenDefined("ha-panel-lovelace"), new Promise((r) => setTimeout(r, 5000))]);
+  } catch (e) {
+    /* the caller says the map is unavailable */
+  }
+}
+
+/**
+ * HA's map puts a dot on every recorded point of a route, about 20 px across on a
+ * touch screen, which buries the routes. Hide those dots and keep the lines. MapLibre
+ * only (HA's newer map); the older Leaflet map keeps them. Not a public API, so any
+ * failure leaves the map as it is.
+ */
+function hidePathDots(map) {
+  const engine = map._engine;
+  const ml = engine?._map;
+  if (!ml || typeof ml.getStyle !== "function") return;
+  const dots = (id) => /^ha-map-path-\d+-points$/.test(id);
+  const hide = () => {
+    try {
+      // The engine re-adds its layers from these specs when the style reloads.
+      for (const [id, spec] of engine._customLayers || []) if (dots(id)) spec.layout = { ...spec.layout, visibility: "none" };
+      for (const layer of ml.getStyle()?.layers || []) {
+        if (dots(layer.id) && ml.getLayoutProperty(layer.id, "visibility") !== "none") ml.setLayoutProperty(layer.id, "visibility", "none");
+      }
+    } catch (e) {
+      /* style still loading */
+    }
+  };
+  hide();
+  ml.on("styledata", hide);
+}
+
 class MBLogbookPanel extends HTMLElement {
   constructor() {
     super();
@@ -36,7 +81,8 @@ class MBLogbookPanel extends HTMLElement {
     this._view = "overview";
     this._mPeriod = "month"; // mileage-by-label period
     this._mOffset = 0;
-    this._hPeriod = "year"; // heat map period
+    this._pPeriod = "month"; // the two maps' period
+    this._pOffset = 0;
   }
 
   set hass(hass) {
@@ -193,16 +239,11 @@ class MBLogbookPanel extends HTMLElement {
       <div class=grid>${Array.from({ length: 4 }, () => `<div class=section><div class="sk sk-h"></div><div class="sk sk-chart"></div></div>`).join("")}</div>`;
     const car = this._car;
     const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000;
     let stats;
-    let routes;
-    let monthTrips;
     try {
-      // The month's trips and the label list only colour the routes, so they may fail quietly.
-      [stats, routes, monthTrips, this._labels] = await Promise.all([
+      // The label list only colours the routes, so it may fail quietly.
+      [stats, this._labels] = await Promise.all([
         this._hass.callWS({ type: "mb_logbook/stats", entry_id: car.entry_id, months: 12 }),
-        this._hass.callWS({ type: "mb_logbook/routes", entry_id: car.entry_id, start: monthStart }),
-        this._hass.callWS({ type: "mb_logbook/trips", entry_id: car.entry_id, start: monthStart }).catch(() => []),
         this._hass.callWS({ type: "mb_logbook/labels" }).catch(() => []),
       ]);
     } catch (e) {
@@ -267,17 +308,13 @@ class MBLogbookPanel extends HTMLElement {
       <div class=section data-fold=month><h2>${this._monthName(cur.month, true)} so far</h2><div class=tiles>${tiles}</div></div>
       <div class=section id=mileage></div>
       <div class=grid>${charts}</div>
-      <div class=grid2>
-        <div class=section data-fold=routes><h2>Routes this month <span class=dim>(${routes.length} trips)</span></h2><div id=mapbox></div><div class=legend id=mapkey></div></div>
-        <div class=section data-fold=visited><h2>Most visited <span class=dim>(last 12 months)</span></h2>${top}</div>
-      </div>
-      <div class=section id=heat></div>`;
+      <div class=section id=maps data-fold=maps></div>
+      <div class=section data-fold=visited><h2>Most visited <span class=dim>(last 12 months)</span></h2>${top}</div>`;
     this._folds(box);
     this._loadBusiness();
     this._loadMileage();
-    this._loadHeat();
+    this._loadMaps();
     this._loadTempEff();
-    this._drawRoutes(routes, monthTrips);
   }
 
   /** The palette slot of a label, as on the card: three fixed, then the rest in list order. */
@@ -655,36 +692,75 @@ class MBLogbookPanel extends HTMLElement {
   }
 
   /** "Where you go": a heat map of every trip's end point for a chosen period. */
-  async _loadHeat() {
-    const box = this.shadowRoot.getElementById("heat");
+  /** The routes map and the heat map, for one period picked above them. */
+  async _loadMaps() {
+    const box = this.shadowRoot.getElementById("maps");
     if (!box) return;
     const car = this._car;
+    const all = this._pPeriod === "all";
+    const { start, end, label } = all
+      ? { start: 0, end: Date.now() / 1000 + 86400, label: "All time" }
+      : this._range(this._pPeriod, this._pOffset);
     const periods = [["month", "Month"], ["quarter", "3 months"], ["year", "Year"], ["all", "All time"]];
-    const now = new Date();
-    const start = {
-      month: new Date(now.getFullYear(), now.getMonth(), 1),
-      quarter: new Date(now.getFullYear(), now.getMonth() - 2, 1),
-      year: new Date(now.getFullYear() - 1, now.getMonth() + 1, 1),
-      all: new Date(2000, 0, 1),
-    }[this._hPeriod] / 1000;
-    const head = (n) => `<div class=mhead><h2>Where you go ${n != null ? `<span class=dim>(${n} stops)</span>` : ""}</h2>
-        <div class=seg>${periods.map(([v, l]) => `<button data-hp="${v}" class="${v === this._hPeriod ? "on" : ""}">${l}</button>`).join("")}</div></div>`;
-    box.innerHTML = `${head()}<div id=heatbox><div class=empty>Loading…</div></div>`;
-    this._wireHeat(box);
+    const stepper = all
+      ? ""
+      : `<div class=stepper><button class=step data-ps="1" title="Previous" aria-label="Previous">${picon("left")}</button><span class=range>${escp(label)}</span><button class=step data-ps="-1" title="Next" aria-label="Next" ${this._pOffset === 0 ? "disabled" : ""}>${picon("right")}</button></div>`;
+    box.innerHTML = `<div class=mhead><h2>Maps</h2>
+        <div class=seg>${periods.map(([v, l]) => `<button data-pp="${v}" class="${v === this._pPeriod ? "on" : ""}">${l}</button>`).join("")}</div>${stepper}</div>
+      <div class=maps>
+        <div><h3>Routes <span class=dim id=rcount></span></h3><div id=mapbox><div class=empty>Loading…</div></div><div class=legend id=mapkey></div></div>
+        <div><h3>Where you stop <span class=dim id=hcount></span></h3><div id=heatbox><div class=empty>Loading…</div></div></div>
+      </div>`;
+    this._wireMaps(box);
     // Numbered, so a slower load for a period picked earlier can't land last.
-    const load = (this._heatLoads = (this._heatLoads || 0) + 1);
-    const stale = () => this._car !== car || load !== this._heatLoads;
+    const load = (this._mapLoads = (this._mapLoads || 0) + 1);
+    const stale = () => this._car !== car || load !== this._mapLoads || !box.isConnected;
+    // A long period has many trips: fewer points a route keeps the map quick.
+    const long = all || this._pPeriod === "year";
+    let routes;
     let trips;
     try {
-      trips = await this._hass.callWS({ type: "mb_logbook/trips", entry_id: car.entry_id, start, end: Date.now() / 1000 + 86400 });
+      [routes, trips] = await Promise.all([
+        this._hass.callWS({ type: "mb_logbook/routes", entry_id: car.entry_id, start, end, ...(this._pPeriod === "month" ? {} : { limit: ROUTE_LIMIT, max_points: long ? 60 : 120 }) }),
+        this._hass.callWS({ type: "mb_logbook/trips", entry_id: car.entry_id, start, end }),
+      ]);
     } catch (e) {
-      if (!stale()) box.querySelector("#heatbox").innerHTML = `<div class=empty>Couldn't load trips.</div>`;
+      if (stale()) return;
+      for (const id of ["mapbox", "heatbox"]) box.querySelector(`#${id}`).innerHTML = `<div class=empty>Couldn't load trips.</div>`;
       return;
     }
     if (stale()) return;
+    const drawn = routes.filter((r) => r.points.length >= 2).length;
+    box.querySelector("#rcount").textContent = drawn < trips.length && routes.length >= (this._pPeriod === "month" ? 300 : ROUTE_LIMIT)
+      ? `(the latest ${drawn} of ${trips.length} trips)`
+      : `(${drawn} trip${drawn === 1 ? "" : "s"})`;
+    this._drawRoutes(routes, trips);
+    this._drawHeat(trips, stale);
+  }
+
+  _wireMaps(box) {
+    box.querySelectorAll("button[data-pp]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._pPeriod = b.dataset.pp;
+        this._pOffset = 0;
+        this._loadMaps();
+      })
+    );
+    box.querySelectorAll("button[data-ps]").forEach((b) =>
+      b.addEventListener("click", () => {
+        this._pOffset = Math.max(0, this._pOffset + Number(b.dataset.ps));
+        this._loadMaps();
+      })
+    );
+  }
+
+  /** Where the trips ended, as a heat map. */
+  async _drawHeat(trips, stale) {
+    const hb = this.shadowRoot.getElementById("heatbox");
+    if (!hb) return;
     const pts = trips.filter((t) => t.end_lat != null && t.end_lon != null).map((t) => [t.end_lat, t.end_lon]);
-    box.querySelector("h2").outerHTML = head(pts.length).match(/<h2>.*<\/h2>/s)[0];
-    const hb = box.querySelector("#heatbox");
+    const count = this.shadowRoot.getElementById("hcount");
+    if (count) count.textContent = `(${pts.length} stop${pts.length === 1 ? "" : "s"})`;
     if (!pts.length) {
       hb.innerHTML = `<div class=empty>No trips in this period.</div>`;
       return;
@@ -763,19 +839,11 @@ class MBLogbookPanel extends HTMLElement {
     );
   }
 
-  _wireHeat(box) {
-    box.querySelectorAll("button[data-hp]").forEach((b) =>
-      b.addEventListener("click", () => {
-        this._hPeriod = b.dataset.hp;
-        this._loadHeat();
-      })
-    );
-  }
-
   /** A loaded <ha-map> in `box` (drawing `paths`, if given), or null (with a message) if HA's map isn't available. */
   async _newMap(box, paths = null) {
     if (!customElements.get("ha-map")) {
       try {
+        await loadCardHelpersOnce();
         const helpers = await window.loadCardHelpers();
         helpers.createCardElement({ type: "map", entities: ["zone.home"] });
         await Promise.race([customElements.whenDefined("ha-map"), new Promise((r) => setTimeout(r, 5000))]);
@@ -796,6 +864,7 @@ class MBLogbookPanel extends HTMLElement {
     box.appendChild(map);
     for (let i = 0; i < 60 && !map._loaded; i++) await new Promise((r) => setTimeout(r, 100));
     await new Promise((r) => setTimeout(r, 150));
+    if (paths) hidePathDots(map);
     return map;
   }
 
@@ -829,11 +898,11 @@ class MBLogbookPanel extends HTMLElement {
           .map((p) => ({ timestamp: new Date(p[0] * 1000), point: [p[1], p[2]], latitude: p[1], longitude: p[2] })),
       }));
     if (!paths.length) {
-      box.innerHTML = `<div class=empty>No routes yet this month.</div>`;
+      box.innerHTML = `<div class=empty>No routes recorded in this period.</div>`;
       return;
     }
     const map = await this._newMap(box, paths);
-    if (!map) return;
+    if (!map || !map.isConnected) return; // another period was picked meanwhile
     this._map = map;
     const pts = paths.flatMap((p) => p.points.map((q) => q.point));
     const lats = pts.map((p) => p[0]);
@@ -976,7 +1045,7 @@ MBLogbookPanel.css = `
   .chart .note { margin-top: 10px; }
   @media (max-width: 600px) { .chart .wide { display: none; } .chart .narrow { display: inline; } .chart .xl span, .chart .val, .chart .val.now { font-size: 10px; } .chart .plot, .chart .xl { margin-left: 32px; } }
   .legend { display: flex; gap: 14px; font-size: .8em; color: var(--secondary-text-color); margin: -6px 0 8px; }
-  #mapbox { height: 380px; border-radius: var(--mbl-r-box); overflow: hidden; }
+  #mapbox { height: 420px; border-radius: var(--mbl-r-box); overflow: hidden; }
   /* With nothing to draw, the map's space closes up to one line. */
   #mapbox:has(> .empty), #heatbox:has(> .empty) { height: auto; }
   #mapbox > .empty, #heatbox > .empty { padding: 14px; }
@@ -984,7 +1053,10 @@ MBLogbookPanel.css = `
   #mapkey:empty { display: none; }
   #mapkey i { border-radius: 50%; }
   #mapkey b { color: var(--primary-text-color); font-weight: 500; font-variant-numeric: tabular-nums; }
-  #heatbox { height: 460px; border-radius: var(--mbl-r-box); overflow: hidden; }
+  .maps { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  @media (max-width: 900px) { .maps { grid-template-columns: 1fr; } }
+  .maps h3 { margin: 4px 0 8px; font-size: 1em; font-weight: 500; }
+  #heatbox { height: 420px; border-radius: var(--mbl-r-box); overflow: hidden; }
   #heatbox ha-map { display: block; height: 100%; }
   #mapbox ha-map { display: block; height: 100%; }
   table.places { width: 100%; border-collapse: collapse; }
