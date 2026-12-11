@@ -95,3 +95,23 @@ test("the trips CSV has only the filtered trips, oldest first, in miles, formula
   assert.match(row2, /"'-1\+HYPERLINK\(\)"/);
   assert.match(row2, /"-3\.5"/);
 });
+
+test("odometer readings show as precise as the car gave them, start and end", async () => {
+  const { card, saved } = loadCard();
+  card._hass = { locale: { language: "en-GB" } };
+  card._car = { entry_id: "e1", name: "Car", unit: "mi" };
+  // Whole miles, as most cars report them, stay whole after the km round trip.
+  assert.equal(card._odo(12340 * 1.609344), "12340");
+  // A car that reports tenths keeps its decimal.
+  assert.equal(card._odo(12340.4 * 1.609344), "12340.4");
+  assert.equal(card._odo(null), "");
+  card._car.unit = "km";
+  assert.equal(card._odo(20512.3), "20512.3");
+  assert.equal(card._odo(20512), "20512");
+
+  card._trips = [{ ...trip(1, "Business", 12.5, 3), odo_start_km: 20500, odo_end_km: 20512.5 }];
+  card._labelFilter = "all";
+  card._exportCsv();
+  const cells = (await saved[0].text()).split("\r\n")[1].split(",").map((c) => c.replace(/^"|"$/g, ""));
+  assert.deepEqual(cells.slice(5, 8), ["12.5", "20500", "20512.5"]);
+});

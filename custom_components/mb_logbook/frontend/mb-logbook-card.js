@@ -591,6 +591,15 @@ class MBLogbookCard extends HTMLElement {
     return `${v.toFixed(digits)} ${this._miles ? "mi" : "km"}`;
   }
 
+  /** An odometer reading in the car's unit, as precise as the car gave it: whole
+   * when it reports whole miles or km, else one decimal. Never worked out from the
+   * trip distance. */
+  _odo(km) {
+    if (km == null) return "";
+    const v = this._miles ? km / KM_PER_MI : km;
+    return Math.abs(v - Math.round(v)) < 0.005 ? Math.round(v).toFixed(0) : v.toFixed(1);
+  }
+
   _kwh(trip) {
     const cap = this._car.capacity_kwh;
     if (!cap || trip.soc_start == null || trip.soc_end == null) return null;
@@ -909,8 +918,8 @@ class MBLogbookCard extends HTMLElement {
         t.start_place || (t.start_lat != null ? `${t.start_lat.toFixed(5)}, ${t.start_lon.toFixed(5)}` : ""),
         t.end_place || (t.end_lat != null ? `${t.end_lat.toFixed(5)}, ${t.end_lon.toFixed(5)}` : ""),
         (t.distance_km * k).toFixed(1),
-        t.odo_start_km != null ? (t.odo_start_km * k).toFixed(0) : "",
-        t.odo_end_km != null ? (t.odo_end_km * k).toFixed(0) : "",
+        this._odo(t.odo_start_km),
+        this._odo(t.odo_end_km),
         t.label || "",
         t.soc_start ?? "",
         t.soc_end ?? "",
@@ -1089,7 +1098,9 @@ class MBLogbookCard extends HTMLElement {
       x.soc_start != null && x.soc_end != null ? ["Battery", `${x.soc_start}→${x.soc_end}%`] : null,
       kwh ? ["Energy used", `${kwh.toFixed(1)} kWh`] : null,
       kwh ? ["Efficiency", this._eff(x.distance_km, kwh)] : null,
-      x.odo_end_km != null ? ["Odometer", this._dist(x.odo_end_km, 0)] : null,
+      x.odo_end_km != null
+        ? ["Odometer", `${x.odo_start_km != null ? `${this._odo(x.odo_start_km)} → ` : ""}${this._odo(x.odo_end_km)} ${this._miles ? "mi" : "km"}`]
+        : null,
       x.temp_c != null ? ["Outside", `${Math.round(x.temp_c)}°C`] : null,
     ].filter(Boolean);
     return `<div class=tfigs>${figs.map(([a, b]) => `<div><div class=k>${a}</div><div class=fv>${b}</div></div>`).join("")}</div>`;
@@ -1843,7 +1854,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.37.0";
+const CARD_VERSION = "0.37.1";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

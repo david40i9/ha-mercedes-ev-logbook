@@ -2,6 +2,13 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.37.1 (December 2026)
+
+Odometer readings on the trip page. Update, then reload the page.
+
+- **Start and end odometer on every trip.** Opening a trip now shows the car's odometer when it set off and when it stopped, for example "12340 → 12352 mi". Before, only the end reading was shown. Both are the car's own readings, not worked out from the distance. Thanks to @Igelix1492 for the idea (#45).
+- **Odometer as precise as the car gives it.** If your car reports tenths of a mile or km, the trip page and the CSV export now keep that decimal. Most cars report whole numbers, and those still show whole.
+
 ## 0.37.0 (December 2026)
 
 The maps on the logbook page, and two fixes for Import history. Update, then reload the page.
