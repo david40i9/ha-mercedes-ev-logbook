@@ -184,7 +184,13 @@ A trip starts when the ignition leaves "off" and ends when it has been off for a
 
 Without an ignition sensor, a trip starts when the car moves (odometer or trip counter up, or a position jump of 200 m or more) and ends after the same few minutes without movement.
 
-Distance comes from the car's 0.1-resolution "distance since start" counter, checked against the odometer. Ignition events that don't move the car, such as pre-conditioning, are ignored.
+Ignition events that don't move the car, such as pre-conditioning, are ignored.
+
+**Distance and odometer are the car's own readings.** Nothing is worked out from GPS or estimated:
+
+- **Odometer start and end** are the car's odometer at the moment the trip started and ended. They show on the trip page and in the CSV export.
+- **Distance** comes from the car's "distance since start" trip counter, which counts in tenths. The logbook adds up how far it moved during the trip.
+- **Why the distance has a decimal and the odometer often doesn't:** most Mercedes odometers only report whole miles or km, so the odometer difference alone could be up to 1 out either way on a short trip. The trip counter is more precise, so it's used for the distance and checked against the odometer. If the two disagree by more than about 2 km (say the counter missed an update while Home Assistant was down), the odometer difference is used instead, and the distance shows as a whole number. The odometer is shown as precisely as the car reports it: whole numbers stay whole, and a car that reports tenths keeps its decimal.
 
 **Missed trips.** If Home Assistant is offline (or the car's connection is down) while you drive, nothing sees the trip, but the odometer still moves. When the next trip ends, the logbook compares its starting odometer with where the last trip ended; a jump of more than 3 km is logged as a *missed* trip with that distance, from where the car was parked to where it was next seen. Its time is the window the recorder can narrow it to, there's no route, and several drives in one gap become one trip, so split the distance or relabel it if you need to. For a gap that's already behind you, run **Fill in missed trips**.
 

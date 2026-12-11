@@ -80,3 +80,4 @@ Small gaps in the logic, known and left for now because they are rare. Fix one i
 - [x] Fourth review: only a short odometer dropout counts as movement; an older reading no longer stands in for the one at the stop; "driven on" needs the odometer noted at the stop and a distance big enough to be a missed trip; a late parking fix moves the end position (0.36.8)
 - [x] A car reporting both charge couplers connected: AC or DC goes by the peak charging power (0.36.8)
 - [x] Panel maps load when the app opens straight on the page; one period picker (month, 3 months, year, all time, with arrows) for the routes and heat maps; routes without a dot per point; Import history splits a shared home meter by power and keeps deleted trips deleted; Marketplace categories and install steps (0.37.0)
+- [x] Trip page shows the odometer at the start and end; odometer readings keep the car's decimal on the trip page and in the CSV (0.37.1)
