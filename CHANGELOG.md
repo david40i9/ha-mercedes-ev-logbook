@@ -8,6 +8,7 @@ Odometer readings on the trip page. Update, then reload the page.
 
 - **Start and end odometer on every trip.** Opening a trip now shows the car's odometer when it set off and when it stopped, for example "12340 → 12352 mi". Before, only the end reading was shown. Both are the car's own readings, not worked out from the distance. Thanks to @Igelix1492 for the idea (#45).
 - **Odometer as precise as the car gives it.** If your car reports tenths of a mile or km, the trip page and the CSV export now keep that decimal. Most cars report whole numbers, and those still show whole.
+- **The README explains where the numbers come from.** Under "How trips are detected": the odometer and the distance are both the car's own readings, and why the distance has a decimal when the odometer often doesn't.
 
 ## 0.37.0 (December 2026)
 
