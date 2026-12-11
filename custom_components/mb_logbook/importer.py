@@ -392,15 +392,14 @@ class _Replay:
                 self.charge["cost"] += step * price
                 self.charge["priced_kwh"] += step
             self.charge["last_ts"] = ts
-        elif eid == c.get(CONF_CHARGE_POWER):
-            if self.charge is not None:
-                p = _num(st)
-                if p is not None and p > self.charge["max_power_kw"]:
-                    self.charge["max_power_kw"] = p
-                if p and p > 0:
-                    self.charge["last_ts"] = ts
-                if p is not None and "off_ts" not in self.charge:
-                    rules.add_power_sample(self.charge, ts, p, self._price())
+        elif eid == c.get(CONF_CHARGE_POWER) and self.charge is not None:
+            p = _num(st)
+            if p is not None and p > self.charge["max_power_kw"]:
+                self.charge["max_power_kw"] = p
+            if p and p > 0:
+                self.charge["last_ts"] = ts
+            if p is not None and "off_ts" not in self.charge:
+                rules.add_power_sample(self.charge, ts, p, self._price())
 
 
 async def async_import_history(
