@@ -330,3 +330,20 @@ def test_a_write_whose_commit_fails_is_undone(db, tmp_path):
     reader.close()
     db.add_trip(trip(start_ts=5000.0, end_ts=6000.0))  # the retry, or any later write
     assert [t["start_ts"] for t in db.trips("c1", 0, 1e12)] == [5000.0]
+
+
+def test_a_place_rate_beats_the_price_mercedes_lists(db):
+    """Mercedes' price only fills a gap: a rate the user set for the place wins."""
+    base = {"car": "c", "soc_start": 20, "soc_end": 80, "kwh_car": 30, "at_home": False}
+    db.add_charge({**base, "start_ts": 1000, "end_ts": 3000, "place": "Gym"})
+    db.add_charge({**base, "start_ts": 90000, "end_ts": 92000})
+    assert db.set_mercedes_price("c", 900, 3300, 9.5, "Gym charger") == 1
+    assert db.set_mercedes_price("c", 900, 3300, 9.5, "Gym charger") == 0  # nothing new
+    assert db.set_mercedes_price("c", 89000, 92500, 12.0, None) == 1
+    assert db.set_mercedes_price("c", 50000, 51000, 1.0, None) == 0  # no charge then
+    gym, other = sorted(db.charges("c", 0, 1e12), key=lambda c: c["start_ts"])
+    assert (gym["cost"], gym["cost_source"], gym["station"]) == (9.5, "mercedes", "Gym charger")
+    assert (other["cost"], other["cost_source"]) == (12.0, "mercedes")
+    db.save_rate({"location": "Gym", "valid_from": 0, "rate": 0.5})
+    gym = next(c for c in db.charges("c", 0, 1e12) if c["start_ts"] == 1000)
+    assert (gym["cost"], gym["cost_source"]) == (15.0, "rate")

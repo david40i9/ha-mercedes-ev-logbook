@@ -130,6 +130,9 @@ MIGRATIONS = (
     ("charges", "connector", "TEXT"),
     ("charges", "plugged_ts", "REAL"),
     ("charges", "unplugged_ts", "REAL"),
+    # The price and station Mercedes lists for a public charge (mbapi2020 0.46+)
+    ("charges", "mb_cost", "REAL"),
+    ("charges", "mb_station", "TEXT"),
 )
 
 TRIP_COLS = (
@@ -235,6 +238,9 @@ def rate_for(entry: dict[str, Any], start_ts: float, end_ts: float | None) -> fl
 # A stop this close to a point a place was named from gets that name, even if
 # it's outside the place's circle (the car's GPS can be tens of metres off).
 ANCHOR_RADIUS_M = 75.0
+# How far apart Mercedes' times for a public session and the logged charge may be.
+# Mercedes counts from payment to unplugging; the logbook from charging on to off.
+MERCEDES_MATCH_S = 30 * 60
 
 
 def match_place(places: list[dict[str, Any]], lat: float | None, lon: float | None):
@@ -814,6 +820,28 @@ class LogbookDB:
                 )
             return cur.rowcount
 
+    def set_mercedes_price(
+        self, car: str, start_ts: float, end_ts: float, cost: float, station: str | None
+    ) -> int:
+        """Put the price Mercedes lists for a public session on the charge logged at the
+        same time (the one starting nearest to it). Charges at home are left alone.
+        Returns 1 if a charge took a new price or station, else 0."""
+        margin = MERCEDES_MATCH_S
+        with self._lock:
+            assert self._conn is not None
+            with self._conn:
+                row = self._conn.execute(
+                    "SELECT id, mb_cost, mb_station FROM charges WHERE car = ? AND at_home = 0 "
+                    "AND start_ts <= ? AND end_ts >= ? ORDER BY ABS(start_ts - ?) LIMIT 1",
+                    (car, end_ts + margin, start_ts - margin, start_ts),
+                ).fetchone()
+                if row is None or (row["mb_cost"] == cost and row["mb_station"] == station):
+                    return 0
+                self._conn.execute(
+                    "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = ?", (cost, station, row["id"])
+                )
+            return 1
+
     def charges(
         self, car: str, start_ts: float, end_ts: float, limit: int = 2000
     ) -> list[dict[str, Any]]:
@@ -833,6 +861,7 @@ class LogbookDB:
                 d["place"] = p["name"]
                 d["place_id"] = p["id"]
             d["kwh"], d["kwh_source"] = charge_energy(d)
+            d["station"] = d.pop("mb_station", None)
             self._apply_rate(d, rates)
             out.append(d)
         return out
@@ -849,6 +878,10 @@ class LogbookDB:
         kwh = d.get("kwh")
         entry = rate_at(rates.get(d.get("place") or "", []), d["start_ts"])
         if entry is None or kwh is None:
+            # No rate of the user's own: the price Mercedes listed for a public charge.
+            if d.get("mb_cost") is not None:
+                d["cost"] = d["mb_cost"]
+                d["cost_source"] = "mercedes"
             return
         rate = rate_for(entry, d["start_ts"], d.get("end_ts"))
         d["rate"] = round(rate, 5)

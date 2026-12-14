@@ -2,6 +2,14 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.38.0 (December 2026)
+
+Real prices for public charges, from Mercedes. Update, then reload the page.
+
+- **Public charges can fill in their own price.** If you use MercedesME 2020 0.46.0 or newer, and Home Assistant is signed in to a Mercedes account that has charging history, the logbook now reads Mercedes' *Last charging session* sensor. When it lists a paid public charge, the logbook finds the charge it logged at the same time and gives it the price Mercedes charged you, with the charging station's name under the place. The Charging tab shows these as *Mercedes* in the cost basis column, and **Filter** can pick them out.
+- **Your own prices still win.** A charging rate you've set for a place is always used first. Home charges keep the logbook's own cost (Mercedes only knows the single flat rate set in its app).
+- **Nothing is lost if Mercedes doesn't know about a charge.** Mercedes only lists charges paid through Mercedes me Charge, so a charge paid by contactless card or another app, free charging at work, and every charge on an account without charging history work exactly as before. The logbook still finds every charge itself; Mercedes only adds a price.
+
 ## 0.37.2 (December 2026)
 
 Trip labels are easier to find, especially on a phone. Update, then reload the page.

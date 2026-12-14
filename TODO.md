@@ -82,3 +82,4 @@ Small gaps in the logic, known and left for now because they are rare. Fix one i
 - [x] Panel maps load when the app opens straight on the page; one period picker (month, 3 months, year, all time, with arrows) for the routes and heat maps; routes without a dot per point; Import history splits a shared home meter by power and keeps deleted trips deleted; Marketplace categories and install steps (0.37.0)
 - [x] Trip page shows the odometer at the start and end; odometer readings keep the car's decimal on the trip page and in the CSV (0.37.1)
 - [x] Labels easier to find: "Add label" and "Default label" instead of an empty box, and a tip above the trips until one has a label (0.37.2)
+- [x] Public charges take the price and station Mercedes lists (mbapi2020 0.46+, main Mercedes account), unless the place has a rate (0.38.0)

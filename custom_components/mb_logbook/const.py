@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "mb_logbook"
-VERSION = "0.37.2"
+VERSION = "0.38.0"
 
 DB_FILENAME = "mb_logbook.db"
 STORAGE_VERSION = 1
@@ -61,6 +61,10 @@ PLUG_KEYS = {
 # Charge Coupler AC/DC Status: 0 plugged both sides, 1 plugged car side only,
 # 2 not plugged, 3/4 unknown. Only a cable connected at both ends counts as plugged in.
 PLUG_IN = "0"
+# mbapi2020 0.46+: the car's last charging session from Mercedes' charging history.
+# Only paid public sessions are used, for their price; the logbook still finds charges itself.
+MB_SESSION_SUFFIX = "charging_last_session"
+MB_SESSION_TYPE_PUBLIC = "PUBLIC"
 PLUG_OUT = {"1", "2"}
 
 # Ignition codes reported by mbapi2020 that mean "off"

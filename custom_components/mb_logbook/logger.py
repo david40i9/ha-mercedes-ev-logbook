@@ -19,7 +19,7 @@ also records AC or DC and when the cable was plugged in and taken out.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 import sqlite3
 import time
@@ -32,6 +32,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
+from homeassistant.util import slugify
 
 from .const import (
     CHARGE_GAP_MINUTES,
@@ -39,6 +40,7 @@ from .const import (
     CONF_CHARGE_POWER,
     CONF_CHARGER_ENERGY,
     CONF_CHARGING,
+    CONF_CURRENCY,
     CONF_HOME_ZONE,
     CONF_IGNITION,
     CONF_MIN_DISTANCE,
@@ -55,6 +57,8 @@ from .const import (
     DOMAIN,
     IGNITION_OFF,
     KM_PER_MI,
+    MB_SESSION_SUFFIX,
+    MB_SESSION_TYPE_PUBLIC,
     PLUG_IN,
     PLUG_KEYS,
     PLUG_OUT,
@@ -67,6 +71,35 @@ from .db import LogbookDB, distance_m
 from .temperature import temp_c, temp_source
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _ts(value: Any) -> float | None:
+    """A timestamp attribute (a datetime, or an ISO string once stored) as epoch seconds."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.tzinfo is None:
+        return None
+    return value.timestamp()
+
+
+def mb_public_session(state: State | None, currency: str | None) -> tuple[float, float, float, str | None] | None:
+    """(start, end, cost, station) from mbapi2020's Last charging session sensor, when
+    it is a priced public session in the logbook's currency; else None."""
+    if state is None:
+        return None
+    a = state.attributes
+    start, end, cost = _ts(a.get("start")), _ts(a.get("end")), a.get("cost")
+    if a.get("type") != MB_SESSION_TYPE_PUBLIC or start is None or end is None:
+        return None
+    if not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost < 0:
+        return None
+    if a.get("currency") and currency and a["currency"] != currency:
+        return None
+    station = a.get("location") if isinstance(a.get("location"), str) and a.get("location") else None
+    return start, end, float(cost), station
 
 
 def _num(state: State | None) -> float | None:
@@ -150,6 +183,7 @@ class CarLogger:
         self._charge_end_timer = None
         self._retry_timer = None
         self._plugs: dict[str, str] = {}  # plug sensor entity_id -> "AC" / "DC"
+        self._mb_session: str | None = None  # mbapi2020's Last charging session sensor
         # The last odometer reading seen, and when it went unavailable, so a reading that
         # comes back higher after a short spell of that still counts as the car moving.
         self._odo_last_km: float | None = None
@@ -209,6 +243,11 @@ class CarLogger:
         self._unsubs.append(
             async_track_state_change_event(self.hass, watched, self._on_change)
         )
+        self._mb_session = self._find_mb_session()
+        if self._mb_session:
+            self._unsubs.append(
+                async_track_state_change_event(self.hass, [self._mb_session], self._on_mb_session)
+            )
         if self.conf.get(CONF_CHARGER_ENERGY):
             self._unsubs.append(
                 async_track_state_change_event(
@@ -324,6 +363,7 @@ class CarLogger:
                 self._schedule_charge_end(0)
         for entity_id, kind in self._plugs.items():
             self._on_plug(entity_id, kind, self.hass.states.get(entity_id), resync=True)
+        self._check_mb_session()
         if "park" not in self._state:
             self._state["park"] = self._park_snapshot()
         self._save()
@@ -1070,10 +1110,49 @@ class CarLogger:
             "unplugged_ts": charge.get("unplugged_ts"),
         }
         await self._async_write("charge", record)
+        # Mercedes may already list this session (it is read hourly, so usually later).
+        self._check_mb_session()
         # Same park, now charged; drain is measured from the end of the charge.
         self._state["park"] = rules.after_charge(self._state.get("park"), record["end_ts"], soc_end)
         self._save()
         self._notify()
+
+    # ----- Mercedes' price for public charges -------------------------------------------
+
+    def _find_mb_session(self) -> str | None:
+        """mbapi2020's Last charging session sensor (0.46+) on the same car as the odometer.
+        It only exists on a Mercedes account that has charging history."""
+        reg = er.async_get(self.hass)
+        odo = reg.async_get(self.conf[CONF_ODOMETER])
+        if not (odo and odo.platform == "mbapi2020" and "_" in odo.unique_id):
+            return None
+        vin = odo.unique_id.partition("_")[0]
+        return reg.async_get_entity_id("sensor", "mbapi2020", slugify(f"{vin}_{MB_SESSION_SUFFIX}"))
+
+    @callback
+    def _on_mb_session(self, event: Event[EventStateChangedData]) -> None:
+        self._check_mb_session()
+
+    @callback
+    def _check_mb_session(self) -> None:
+        """Mercedes lists a paid public session: put its price on the matching charge.
+        Only public sessions in this car's currency; home charges keep the logbook's own
+        cost, and a charge Mercedes doesn't list keeps working as before."""
+        state = self.hass.states.get(self._mb_session) if self._mb_session else None
+        session = mb_public_session(state, self.conf.get(CONF_CURRENCY) or self.hass.config.currency)
+        if session is not None:
+            self.hass.async_create_task(self._async_mb_price(*session))
+
+    async def _async_mb_price(self, start: float, end: float, cost: float, station: str | None) -> None:
+        try:
+            changed = await self.hass.async_add_executor_job(
+                self.db.set_mercedes_price, self.car_id, start, end, cost, station
+            )
+        except sqlite3.Error:
+            _LOGGER.exception("%s: couldn't save Mercedes' price for a charge", self.car_id)
+            return
+        if changed:
+            self._notify()
 
     # ----- plug -------------------------------------------------------------------------
 
