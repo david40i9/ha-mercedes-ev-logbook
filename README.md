@@ -122,6 +122,7 @@ Check your model year's spec sheet; capacities changed between versions. Choose 
 | Electricity price sensor | Optional | Live price for home charges (per kWh or MWh, pounds, pence, euros, cents, öre…; converted automatically). Without one, home charges use the rates you set in the Charging tab |
 | Home charger energy meter | Optional | The most accurate home energy, losses included (any total-kWh sensor: Zappi, Wallbox, Ohme, smart plug, CT clamp…). Without one, home kWh comes from the car's charging power over the session, else its battery % |
 | Charge Coupler AC/DC Status | Automatic | AC or DC, and when the cable was plugged in and taken out, for each charge. Found by itself on mbapi2020 0.41 or later, for cars that report it |
+| Last charging session (mbapi2020) | Automatic | The real price and station name for public charges paid through Mercedes me Charge. Found by itself on mbapi2020 0.46 or later, only on a Mercedes account that has charging history. See [Prices from Mercedes](#prices-from-mercedes-for-public-charges) |
 | Outside temperature | Optional | Defaults to Home Assistant's weather for your home; or pick any temperature sensor |
 
 Any car that provides these entities works, not only Mercedes. Pick them yourself in the setup form.
@@ -136,7 +137,7 @@ Any car that provides these entities works, not only Mercedes. Pick them yoursel
 
 **Charging rates.** Give any charging place, Home included, a price per kWh (or mark it free) from a date, with an optional off-peak price and time window for EV tariffs (for example 7p from 00:30 to 05:30). Each charge is costed at the rate in force when it started, split by how much of it fell in the off-peak window, so a new rate never changes older charges. No price sensor or energy integration is needed. Costs are shown in the currency chosen in the car's options.
 
-**Prices from Mercedes for public charges.** With MercedesME 2020 0.46.0 or newer, signed in to a Mercedes account that has charging history (usually the one in your Mercedes app; a separate account made just for Home Assistant has none), the logbook uses its *Last charging session* sensor. When Mercedes lists a paid public charge, the charge logged at the same time takes that price and shows the station's name. A rate you've set for the place still wins, and home charges keep the logbook's own cost. Mercedes only knows about charges paid through Mercedes me Charge: anything paid another way, or free, simply keeps its place rate or no price, as before. Nothing to set up; it's found next to the car's odometer. Mercedes' list is read about once an hour, so the price can appear a while after the charge.
+**Prices from Mercedes for public charges.** Optional and automatic: see [Prices from Mercedes for public charges](#prices-from-mercedes-for-public-charges) below.
 
 **Fixing trips.** Open a trip for **Split at the stop** (two drives logged as one, for example after the car lost signal in an underground car park), **Merge with next trip**, or **Delete this trip**.
 
@@ -199,6 +200,41 @@ Ignition events that don't move the car, such as pre-conditioning, are ignored.
 Data is stored in `config/mb_logbook.db` (SQLite), which is included in Home Assistant backups.
 </details>
 
+## Prices from Mercedes for public charges
+
+When you charge at a public charger, the logbook knows where, when and how much energy went in, but not what you paid, unless you've set a rate for that place. Since 0.38.0 it can take the price from Mercedes instead.
+
+**How it works**
+
+1. You charge at a public charger and pay through **Mercedes me Charge** (the Mercedes app or the charging card).
+2. The logbook spots and logs the charge itself, as it always has, from the car's sensors.
+3. Mercedes adds the session to your charging history. MercedesME 2020 reads that history about once an hour and shows the newest session in its **Last charging session** sensor.
+4. When that sensor shows a **public** session, the logbook looks for the charge it logged away from home at the same time (within half an hour either side) and gives it Mercedes' price. The charging station's name appears under the place.
+5. On the Charging tab, that charge's cost basis says **Mercedes**, and **Filter** can show just those.
+
+**What you need**
+
+- MercedesME 2020 (mbapi2020) **0.46.0 or newer**.
+- Home Assistant signed in to a Mercedes account that **has charging history**. That is normally the account you use in the Mercedes app. A separate account made just for Home Assistant has no history, so nothing changes for it.
+- Nothing to set up in the logbook. If the *Last charging session* sensor exists for your car, it is used. If it appeared after Home Assistant started, restart once.
+
+**What it never does**
+
+- **It never decides whether a charge happened.** Every charge is still found from the car itself. Mercedes only adds a price to a charge the logbook already has, and never adds or removes charges.
+- **It never overrides your own prices.** A rate you've set for the place in the Charging tab always comes first. Mercedes' price only fills a charge that would otherwise have none.
+- **It never touches home charges.** Mercedes prices home charging at the single flat rate set in its app; the logbook's own home cost (your meter, live price or rates with off-peak times) is more accurate, so it stays.
+- **It ignores prices in another currency** from the one set for the car.
+
+**Charges Mercedes doesn't know about**
+
+Mercedes only lists public charges paid through Mercedes me Charge. A charge paid by contactless card, another app (for example Shell Recharge or Pod Point), or free charging such as at work isn't in its list. Those charges are still logged as normal and keep their place rate, or show no price, exactly as before. Nothing is marked missing because Mercedes doesn't list it.
+
+**Good to know**
+
+- The price can appear up to an hour or so after the charge, sometimes later if Mercedes lists it late.
+- The sensor only shows the latest session. If you make two paid public charges within about an hour, only the later one may get its price; give the place a rate, or leave it.
+- Only the price and station name are used. Nothing is sent anywhere: the logbook only reads a sensor that MercedesME 2020 already has in Home Assistant.
+
 ## External connections
 
 The integration itself makes **one** outside connection, and only when you ask for it. It never talks to Mercedes, and it sends no analytics or usage data anywhere.
@@ -212,7 +248,7 @@ No car, trip, account or Home Assistant data goes with a lookup. If you never pr
 
 Things that connect out but are not this integration:
 
-- **Your car's data** comes from René's [mbapi2020](https://github.com/ReneNulschDE/mbapi2020) integration, which is what talks to Mercedes. This integration only reads the entities it creates in Home Assistant.
+- **Your car's data** comes from René's [mbapi2020](https://github.com/ReneNulschDE/mbapi2020) integration, which is what talks to Mercedes. This integration only reads the entities it creates in Home Assistant, including the charging history sensor used for public charge prices.
 - **Route and heat maps** use Home Assistant's own map component, so the tiles come from wherever your Home Assistant gets its map tiles (since 2026.9, its [Map tiles](https://www.home-assistant.io/integrations/map_tiles/) integration, from the OpenStreetMap Foundation's servers).
 - **Outside temperature** is read from a Home Assistant entity (your weather integration by default). This integration doesn't fetch the weather itself.
 - **Installing and updating** downloads the files from GitHub, through the Marketplace (HACS before 2026.11) or by hand.
