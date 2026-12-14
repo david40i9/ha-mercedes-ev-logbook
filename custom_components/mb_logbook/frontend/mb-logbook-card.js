@@ -216,7 +216,7 @@ class MBLogbookCard extends HTMLElement {
     const labels = [...new Set([...(this._labels || []), ...rows.map((r) => r.label).filter(Boolean)])];
     const labelCell = (r) =>
       admin
-        ? `<select class="plabel lsel${r.label ? "" : " none"}" style="--c:var(--mbl-c${this._slot(r.label)})" data-loc="${esc(r.name)}" title="Default label for trips to or from here"><option value="">–</option>${labels
+        ? `<select class="plabel lsel${r.label ? "" : " none"}" style="--c:var(--mbl-c${this._slot(r.label)})" data-loc="${esc(r.name)}" title="Default label for trips to or from here"><option value="">Default label</option>${labels
             .map((l) => `<option value="${esc(l)}" ${l === r.label ? "selected" : ""}>${esc(l)}</option>`)
             .join("")}<option value="__other">Other…</option></select>`
         : r.label ? this._chip(r.label) : "–";
@@ -851,7 +851,7 @@ class MBLogbookCard extends HTMLElement {
     // "" = no label of its own: shows the place's default ("auto: …") if there is one.
     const manual = x.label_auto ? null : x.label;
     return `<select class="tlabel lsel${x.label_auto ? " auto" : ""}${x.label ? "" : " none"}" style="--c:var(--mbl-c${this._slot(x.label)})" data-id="${x.id}" title="${x.label_auto ? "From the place's default label; pick one to override" : ""}">
-        <option value="">${x.label_auto ? `auto: ${esc(x.label)}` : "–"}</option>
+        <option value="">${x.label_auto ? `auto: ${esc(x.label)}` : "Add label"}</option>
         ${opts.map((l) => `<option value="${esc(l)}" ${l === manual ? "selected" : ""}>${esc(l)}</option>`).join("")}
         <option value="__other">Other…</option>
       </select>`;
@@ -866,7 +866,7 @@ class MBLogbookCard extends HTMLElement {
       .map((l) => `<span class=ltotal><i style="background:var(--mbl-c${this._slot(l)})"></i>${esc(l)} <b>${this._dist(this._trips.filter((t) => t.label === l).reduce((s, t) => s + t.distance_km, 0))}</b></span>`)
       .join("");
     const fu = this._filterUi();
-    return `<div class=labelbar>
+    return `${this._labelTip()}<div class=labelbar>
         <div class="seg sm">${filters.map(([v, l]) => `<button data-lfilter="${esc(v)}" class="${v === f ? "on" : ""}">${esc(l)}</button>`).join("")}</div>
         <span class=ltotals>${byLabel}</span>
         <div class=tools>${fu.chips}
@@ -875,6 +875,21 @@ class MBLogbookCard extends HTMLElement {
         ${this._hass.user?.is_admin && f !== "all" && f !== "__none" && this._shownTrips.some((t) => !t.expensed_ts) ? `<button class="btn marksent" title="Once you've claimed them: marks the ${esc(f)} trips shown as sent to expenses">${icon("check")}Mark as sent</button>` : ""}
         <button class="btn csv" title="Download the trips shown, for mileage claims">${icon("download")}Export CSV</button></div>
       </div>${fu.panel}`;
+  }
+
+  /** A short how-to while no trip shown has a label yet, until it is closed. */
+  _labelTip() {
+    if (!this._hass.user?.is_admin || !this._trips.length || this._trips.some((t) => t.label)) return "";
+    try {
+      if (localStorage.getItem("mbl.labelTipClosed")) return "";
+    } catch (e) {
+      /* no storage: show it */
+    }
+    return `<div class=ltip>
+        <div><b>Sort your trips into Business, Personal or Commute.</b>
+        Tap <i>Add label</i> on a trip, or give a place a default label and every trip there is labelled for you.</div>
+        <div class=ltipbtns><button class="btn" data-tab="places">Set place labels</button><button class="btn quiet ltipclose">Got it</button></div>
+      </div>`;
   }
 
   /** A tick on a trip that has been sent to expenses. */
@@ -1226,6 +1241,14 @@ class MBLogbookCard extends HTMLElement {
         this._load();
       })
     );
+    root.querySelector(".ltipclose")?.addEventListener("click", () => {
+      try {
+        localStorage.setItem("mbl.labelTipClosed", "1");
+      } catch (e) {
+        /* no storage: it comes back next time */
+      }
+      this._render();
+    });
     root.querySelectorAll("button[data-tab]").forEach((b) =>
       b.addEventListener("click", () => {
         this._tab = b.dataset.tab;
@@ -1721,6 +1744,11 @@ MBLogbookCard.css = `
   select.lsel.auto { font-style: italic; background-color: color-mix(in srgb, var(--c) 8%, transparent); border-style: dashed; }
   select.lsel.none { background-color: transparent; border: 1px dashed var(--mbl-line); color: var(--secondary-text-color); }
   select.lsel option { background: var(--card-background-color); color: var(--primary-text-color); font-style: normal; }
+  .ltip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 12px; padding: 12px 14px; border-radius: 12px;
+    background: color-mix(in srgb, var(--mbl-c1) 12%, transparent); border: 1px solid color-mix(in srgb, var(--mbl-c1) 35%, transparent); font-size: .92em; line-height: 1.45; }
+  .ltip > div:first-child { flex: 1 1 260px; }
+  .ltip b { display: block; margin-bottom: 2px; }
+  .ltipbtns { display: flex; gap: 8px; }
   .labelbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
   .ltotals { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; font-size: .85em; color: var(--secondary-text-color); }
   .ltotal { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -1854,7 +1882,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.37.1";
+const CARD_VERSION = "0.37.2";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

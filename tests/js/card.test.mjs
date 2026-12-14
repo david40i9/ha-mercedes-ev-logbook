@@ -115,3 +115,18 @@ test("odometer readings show as precise as the car gave them, start and end", as
   const cells = (await saved[0].text()).split("\r\n")[1].split(",").map((c) => c.replace(/^"|"$/g, ""));
   assert.deepEqual(cells.slice(5, 8), ["12.5", "20500", "20512.5"]);
 });
+
+test("the labelling tip shows until a trip has a label or it is closed", () => {
+  const { card } = loadCard();
+  card._hass = { user: { is_admin: true }, locale: { language: "en-GB" } };
+  card._car = { entry_id: "e1", name: "Car", unit: "km" };
+  card._labels = ["Business", "Personal", "Commute"];
+  card._trips = [{ ...trip(1, null, 5, 1) }];
+  assert.match(card._labelTip(), /Business, Personal or Commute/);
+  assert.match(card._labelCell(card._trips[0]), />Add label</);
+  card._trips = [{ ...trip(1, "Business", 5, 1) }];
+  assert.equal(card._labelTip(), "");
+  card._trips = [{ ...trip(1, null, 5, 1) }];
+  card._hass.user.is_admin = false;
+  assert.equal(card._labelTip(), "");
+});
