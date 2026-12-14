@@ -2,6 +2,16 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.37.2 (December 2026)
+
+Trip labels are easier to find, especially on a phone. Update, then reload the page.
+
+- **"Add label" on every trip.** A trip without a label used to show a small, empty "–" box, which was easy to miss. It now says *Add label*, so it's clear you can tap it to mark the trip Business, Personal or Commute (or your own label).
+- **A tip until you start.** While none of the trips shown has a label, a short note above the list explains labels, with a button to the Places tab, where giving a place a default label labels every trip there for you. It goes away once a trip has a label, or when you tap *Got it*.
+- **"Default label" on the Places tab.** The empty "–" box next to each place now says *Default label*, so it's clear what it's for.
+
+Thanks to @Igelix1492, whose question showed these were too easy to miss (#45).
+
 ## 0.37.1 (December 2026)
 
 Odometer readings on the trip page. Update, then reload the page.
