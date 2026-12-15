@@ -85,12 +85,11 @@ def _ts(value: Any) -> float | None:
     return value.timestamp()
 
 
-def mb_public_session(state: State | None, currency: str | None) -> tuple[float, float, float, str | None] | None:
-    """(start, end, cost, station) from mbapi2020's Last charging session sensor, when
-    it is a priced public session in the logbook's currency; else None."""
-    if state is None:
+def _mb_public(a: Any, currency: str | None) -> tuple[float, float, float, str | None] | None:
+    """(start, end, cost, station) for one session from mbapi2020, when it is a priced
+    public session in the logbook's currency; else None."""
+    if not isinstance(a, dict):
         return None
-    a = state.attributes
     start, end, cost = _ts(a.get("start")), _ts(a.get("end")), a.get("cost")
     if a.get("type") != MB_SESSION_TYPE_PUBLIC or start is None or end is None:
         return None
@@ -100,6 +99,22 @@ def mb_public_session(state: State | None, currency: str | None) -> tuple[float,
         return None
     station = a.get("location") if isinstance(a.get("location"), str) and a.get("location") else None
     return start, end, float(cost), station
+
+
+def mb_public_sessions(state: State | None, currency: str | None) -> list[tuple[float, float, float, str | None]]:
+    """The priced public sessions on mbapi2020's Last charging session sensor: the
+    last session, plus every session in its ``sessions`` list (this month and last,
+    in mbapi2020 releases after 0.46.0), which also holds sessions Mercedes listed late. The list is
+    empty until mbapi2020's first read after a restart: that means "not read yet",
+    never "no sessions", and only adds nothing."""
+    if state is None:
+        return []
+    found: dict[tuple[float, float], tuple[float, float, float, str | None]] = {}
+    listed = state.attributes.get("sessions")
+    for a in [*(listed if isinstance(listed, list) else []), state.attributes]:
+        if (session := _mb_public(a, currency)) is not None:
+            found[session[:2]] = session
+    return list(found.values())
 
 
 def _num(state: State | None) -> float | None:
@@ -1139,15 +1154,16 @@ class CarLogger:
         Only public sessions in this car's currency; home charges keep the logbook's own
         cost, and a charge Mercedes doesn't list keeps working as before."""
         state = self.hass.states.get(self._mb_session) if self._mb_session else None
-        session = mb_public_session(state, self.conf.get(CONF_CURRENCY) or self.hass.config.currency)
-        if session is not None:
-            self.hass.async_create_task(self._async_mb_price(*session))
+        sessions = mb_public_sessions(state, self.conf.get(CONF_CURRENCY) or self.hass.config.currency)
+        if sessions:
+            self.hass.async_create_task(self._async_mb_price(sessions))
 
-    async def _async_mb_price(self, start: float, end: float, cost: float, station: str | None) -> None:
+    async def _async_mb_price(self, sessions: list[tuple[float, float, float, str | None]]) -> None:
+        def save() -> int:
+            return sum(self.db.set_mercedes_price(self.car_id, *session) for session in sessions)
+
         try:
-            changed = await self.hass.async_add_executor_job(
-                self.db.set_mercedes_price, self.car_id, start, end, cost, station
-            )
+            changed = await self.hass.async_add_executor_job(save)
         except sqlite3.Error:
             _LOGGER.exception("%s: couldn't save Mercedes' price for a charge", self.car_id)
             return

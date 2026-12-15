@@ -498,3 +498,32 @@ async def test_mercedes_leaves_home_and_unmatched_charges_alone(ha, advance):
     await ha.async_block_till_done()
     [c] = await charges(ha, entry)
     assert c["cost_source"] != "mercedes" and c["station"] is None
+
+
+async def test_a_public_charge_listed_late_is_found_in_the_sessions_list(ha, advance):
+    """mbapi2020 after 0.46.0 lists this month's and last month's sessions. A public
+    session Mercedes lists late, behind a newer home one, is only in that list."""
+    from datetime import UTC, datetime
+
+    def iso(ts):
+        return datetime.fromtimestamp(ts, UTC)
+
+    entry, session = await _mercedes_car(ha)
+    set_car(ha, pos=AWAY)
+    set_car(ha, charging="on", power=50)
+    await advance(minutes=30)
+    set_car(ha, charging="off", power=0, soc=90)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    home = {"start": iso(c["end_ts"] + 7200), "end": iso(c["end_ts"] + 9000), "energy": 20.0,
+            "cost": 1.4, "currency": "GBP", "type": "PRIVATE_HOME"}
+    # Right after a restart the list is empty: that means not read yet, so nothing changes.
+    ha.states.async_set(session, home["end"].isoformat(), {**home, "sessions": []})
+    await ha.async_block_till_done()
+    late = {"start": iso(c["start_ts"] - 60), "end": iso(c["end_ts"] + 120), "energy": 30.0,
+            "cost": 11.2, "currency": "GBP", "type": "PUBLIC", "location": "Gridserve Braintree"}
+    ha.states.async_set(session, home["end"].isoformat(), {**home, "sessions": [late, home]})
+    await ha.async_block_till_done()
+    await ha.async_block_till_done()
+    [c] = await charges(ha, entry)
+    assert (c["cost"], c["cost_source"], c["station"]) == (11.2, "mercedes", "Gridserve Braintree")
