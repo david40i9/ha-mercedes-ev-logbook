@@ -797,7 +797,7 @@ class MBLogbookCard extends HTMLElement {
   _filterDefs() {
     if (this._tab === "charges") {
       const places = [...new Set(this._charges.map((c) => c.place).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-      const bases = [["meter", "Metered"], ["power", "Live price"], ["rate", "Place rate"], ["free", "Free"], ["none", "No rate"]];
+      const bases = [["meter", "Metered"], ["power", "Live price"], ["rate", "Place rate"], ["free", "Free"], ["mercedes", "Mercedes"], ["none", "No rate"]];
       return [
         ["where", "Where", "Anywhere", [["__home", "At home"], ["__away", "Away from home"], ...places.map((p) => [p, p]), ["__none", "Unnamed places"]]],
         ["cost", "Cost", "Any cost", bases.filter(([v]) => this._charges.some((c) => (c.cost_source || (c.cost == null ? "none" : "")) === v))],
@@ -968,7 +968,7 @@ class MBLogbookCard extends HTMLElement {
         SRC[c.kwh_source] || "from battery %",
         c.max_power_kw ? c.max_power_kw.toFixed(1) : "",
         c.cost != null ? c.cost.toFixed(2) : "",
-        { meter: "metered", power: "live price", rate: "place rate", free: "free" }[c.cost_source] || "",
+        { meter: "metered", power: "live price", rate: "place rate", free: "free", mercedes: "Mercedes" }[c.cost_source] || "",
         per != null ? per.toFixed(3) : "",
         c.connector || "",
         c.plugged_ts ? new Date(c.plugged_ts * 1000).toLocaleString(loc) : "",
@@ -1148,7 +1148,7 @@ class MBLogbookCard extends HTMLElement {
         const formRow = naming
           ? `<tr class=maprow><td colspan=7>${this._nameForm(c.lat, c.lon)}<div id=mapbox class=small></div></td></tr>`
           : "";
-        const basis = { meter: "metered", power: "live price", rate: "place rate", free: "free" }[c.cost_source] || (c.cost == null ? "no rate" : "");
+        const basis = { meter: "metered", power: "live price", rate: "place rate", free: "free", mercedes: "Mercedes" }[c.cost_source] || (c.cost == null ? "no rate" : "");
         const per = c.cost_source === "rate" || c.cost_source === "free" ? this._money(c.rate, true) : c.kwh && c.cost ? this._money(c.cost / c.kwh, true) : "";
         // AC or DC: from the car's plug sensors, else told from the peak power (25 kW and over is DC).
         const plug = /^(ac|dc)$/i.test(c.connector || "") ? c.connector.toUpperCase() : c.max_power_kw ? (c.max_power_kw >= 25 ? "DC" : "AC") : "";
@@ -1168,7 +1168,7 @@ class MBLogbookCard extends HTMLElement {
         ].filter(Boolean).join(" · ");
         return `<tr class=charge>
           <td class=c-when>${this._when(c.start_ts)}<div class=dim>${this._dur(c.end_ts - c.start_ts)}</div>${this._plugged(c)}</td>
-          <td class=c-route>${this._place(c.place, c.lat, "charge", c.id, undefined, c.lon)}${c.at_home ? " <span class=chip>home</span>" : ""}${badge}</td>
+          <td class=c-route>${this._place(c.place, c.lat, "charge", c.id, undefined, c.lon)}${c.station && c.station !== c.place ? `<div class=dim>${esc(c.station)}</div>` : ""}${c.at_home ? " <span class=chip>home</span>" : ""}${badge}</td>
           <td class="n c-x">${c.soc_start ?? "–"}→${c.soc_end ?? "–"}%${bbar}</td>
           <td class="n c-label">${kwh != null ? kwh.toFixed(1) + " kWh" : "–"}<div class=dim>${src}</div></td>
           <td class="n c-x">${c.max_power_kw ? c.max_power_kw.toFixed(1) + " kW" : "–"}${c.connector ? `<div class=dim>${esc(c.connector)}</div>` : ""}</td>
@@ -1882,7 +1882,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.37.2";
+const CARD_VERSION = "0.38.0";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

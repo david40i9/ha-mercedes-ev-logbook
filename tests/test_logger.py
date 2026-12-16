@@ -430,3 +430,100 @@ async def test_the_plug_sensors_are_found_on_the_mbapi2020_car(ha, advance):
     [c] = await charges(ha, entry)
     assert c["connector"] == "DC"
     assert c["plugged_ts"] is None  # plugged in before the logbook started: time unknown
+
+
+async def _mercedes_car(ha):
+    """A car on mbapi2020 whose account lists charging history (mbapi2020 0.46+)."""
+    from homeassistant.helpers import entity_registry as er
+
+    reg = er.async_get(ha)
+    odo = reg.async_get_or_create("sensor", "mbapi2020", "WDD123_odometer").entity_id
+    session = reg.async_get_or_create("sensor", "mbapi2020", "wdd123_charging_last_session").entity_id
+    ha.states.async_set(odo, "1000", {"unit_of_measurement": "km"})
+    entry = await add_car(ha, {**BASE_CONF, "odometer_entity": odo})
+    return entry, session
+
+
+def _listed(ha, session, start, end, **attrs):
+    from datetime import UTC, datetime
+
+    end_dt = datetime.fromtimestamp(end, UTC)
+    ha.states.async_set(
+        session,
+        end_dt.isoformat(),
+        {"start": datetime.fromtimestamp(start, UTC), "end": end_dt, "energy": 20.0, **attrs},
+    )
+
+
+async def test_a_public_charge_takes_the_price_mercedes_lists(ha, advance):
+    import time
+
+    entry, session = await _mercedes_car(ha)
+    set_car(ha, pos=AWAY)
+    set_car(ha, charging="on", power=50)
+    await advance(minutes=30)
+    set_car(ha, charging="off", power=0, soc=90)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    assert c["cost"] is None and c["cost_source"] is None  # no rate for the place yet
+    # Mercedes counts from payment to unplugging, so its times are a little wider.
+    _listed(
+        ha, session, c["start_ts"] - 120, c["end_ts"] + 300,
+        cost=7.15, currency="GBP", type="PUBLIC", location="Shell Melton Rd",
+    )
+    await ha.async_block_till_done()
+    await ha.async_block_till_done()
+    [c] = await charges(ha, entry)
+    assert (c["cost"], c["cost_source"], c["station"]) == (7.15, "mercedes", "Shell Melton Rd")
+    assert c["end_ts"] < time.time()
+
+
+async def test_mercedes_leaves_home_and_unmatched_charges_alone(ha, advance):
+    entry, session = await _mercedes_car(ha)
+    set_car(ha, charging="on", power=7)  # at home
+    await advance(minutes=30)
+    set_car(ha, charging="off", power=0, soc=90)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    start, end = c["start_ts"], c["end_ts"]
+    # A home session from Mercedes is ignored: the logbook's own home cost is better.
+    _listed(ha, session, start, end, cost=1.94, currency="GBP", type="PRIVATE_HOME")
+    await ha.async_block_till_done()
+    # Even marked public, it never lands on a charge logged at home.
+    _listed(ha, session, start, end, cost=2.0, currency="GBP", type="PUBLIC", location="X")
+    await ha.async_block_till_done()
+    # Nor on a charge hours away.
+    _listed(ha, session, end + 3 * 3600, end + 4 * 3600, cost=3.0, currency="GBP", type="PUBLIC")
+    await ha.async_block_till_done()
+    await ha.async_block_till_done()
+    [c] = await charges(ha, entry)
+    assert c["cost_source"] != "mercedes" and c["station"] is None
+
+
+async def test_a_public_charge_listed_late_is_found_in_the_sessions_list(ha, advance):
+    """mbapi2020 0.46.1+ lists this month's and last month's sessions. A public
+    session Mercedes lists late, behind a newer home one, is only in that list."""
+    from datetime import UTC, datetime
+
+    def iso(ts):
+        return datetime.fromtimestamp(ts, UTC)
+
+    entry, session = await _mercedes_car(ha)
+    set_car(ha, pos=AWAY)
+    set_car(ha, charging="on", power=50)
+    await advance(minutes=30)
+    set_car(ha, charging="off", power=0, soc=90)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    home = {"start": iso(c["end_ts"] + 7200), "end": iso(c["end_ts"] + 9000), "energy": 20.0,
+            "cost": 1.4, "currency": "GBP", "type": "PRIVATE_HOME"}
+    # Right after a restart the list is empty: that means not read yet, so nothing changes.
+    ha.states.async_set(session, home["end"].isoformat(), {**home, "sessions": []})
+    await ha.async_block_till_done()
+    late = {"start": iso(c["start_ts"] - 60), "end": iso(c["end_ts"] + 120), "energy": 30.0,
+            "cost": 11.2, "currency": "GBP", "type": "PUBLIC", "location": "Gridserve Braintree"}
+    ha.states.async_set(session, home["end"].isoformat(), {**home, "sessions": [late, home]})
+    await ha.async_block_till_done()
+    await ha.async_block_till_done()
+    [c] = await charges(ha, entry)
+    assert (c["cost"], c["cost_source"], c["station"]) == (11.2, "mercedes", "Gridserve Braintree")
