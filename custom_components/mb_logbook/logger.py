@@ -104,7 +104,7 @@ def _mb_public(a: Any, currency: str | None) -> tuple[float, float, float, str |
 def mb_public_sessions(state: State | None, currency: str | None) -> list[tuple[float, float, float, str | None]]:
     """The priced public sessions on mbapi2020's Last charging session sensor: the
     last session, plus every session in its ``sessions`` list (this month and last,
-    in mbapi2020 releases after 0.46.0), which also holds sessions Mercedes listed late. The list is
+    mbapi2020 0.46.1+), which also holds sessions Mercedes listed late. The list is
     empty until mbapi2020's first read after a restart: that means "not read yet",
     never "no sessions", and only adds nothing."""
     if state is None:

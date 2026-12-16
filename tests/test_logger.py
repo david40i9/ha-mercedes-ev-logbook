@@ -501,7 +501,7 @@ async def test_mercedes_leaves_home_and_unmatched_charges_alone(ha, advance):
 
 
 async def test_a_public_charge_listed_late_is_found_in_the_sessions_list(ha, advance):
-    """mbapi2020 after 0.46.0 lists this month's and last month's sessions. A public
+    """mbapi2020 0.46.1+ lists this month's and last month's sessions. A public
     session Mercedes lists late, behind a newer home one, is only in that list."""
     from datetime import UTC, datetime
 

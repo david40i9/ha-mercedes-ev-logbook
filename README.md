@@ -208,7 +208,7 @@ When you charge at a public charger, the logbook knows where, when and how much 
 
 1. You charge at a public charger and pay through **Mercedes me Charge** (the Mercedes app or the charging card).
 2. The logbook spots and logs the charge itself, as it always has, from the car's sensors.
-3. Mercedes adds the session to your charging history. MercedesME 2020 reads that history about once an hour and shows the newest session in its **Last charging session** sensor (and, in releases after 0.46.0, every session from this month and last).
+3. Mercedes adds the session to your charging history. MercedesME 2020 reads that history about once an hour and shows the newest session in its **Last charging session** sensor (and, from 0.46.1, every session from this month and last).
 4. For each **public** session there, the logbook looks for the charge it logged away from home at the same time (within half an hour either side) and gives it Mercedes' price. The charging station's name appears under the place.
 5. On the Charging tab, that charge's cost basis says **Mercedes**, and **Filter** can show just those.
 
@@ -232,7 +232,7 @@ Mercedes only lists public charges paid through Mercedes me Charge. A charge pai
 **Good to know**
 
 - The price can appear up to an hour or so after the charge. If Mercedes lists it later still, even days later, it is still matched to the right charge, because the match uses the session's own start and end times, not when it arrived. A price Mercedes corrects later replaces the old one.
-- With MercedesME 2020 0.46.0, the sensor only shows the session that ended last. A public charge that Mercedes lists only after a newer charge is already showing (for example, two charges within the hour, or a home charge the same evening) never becomes "last", so it doesn't get its price, and keeps its place rate, or no price, as before. The next MercedesME 2020 release also lists every session from this month and last on the same sensor, and the logbook reads that whole list, so late charges are found too.
+- With MercedesME 2020 0.46.0, the sensor only shows the session that ended last. A public charge that Mercedes lists only after a newer charge is already showing (for example, two charges within the hour, or a home charge the same evening) never becomes "last", so it doesn't get its price, and keeps its place rate, or no price, as before. MercedesME 2020 0.46.1 and newer also list every session from this month and last on the same sensor, and the logbook reads that whole list, so late charges are found too.
 - Only the price and station name are used. Nothing is sent anywhere: the logbook only reads a sensor that MercedesME 2020 already has in Home Assistant.
 
 ## External connections
