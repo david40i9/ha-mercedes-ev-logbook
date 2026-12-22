@@ -1160,7 +1160,7 @@ class CarLogger:
 
     async def _async_mb_price(self, sessions: list[tuple[float, float, float, str | None]]) -> None:
         def save() -> int:
-            return sum(self.db.set_mercedes_price(self.car_id, *session) for session in sessions)
+            return self.db.set_mercedes_sessions(self.car_id, sessions)
 
         try:
             changed = await self.hass.async_add_executor_job(save)

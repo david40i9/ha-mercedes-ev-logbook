@@ -2,6 +2,18 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.39.0 (December 2026)
+
+Mercedes prices for public charges, put right in three cases. Update, then reload the page.
+
+- **A charge that stopped and started again costs both parts.** If a public charger stops and you (or the car) start it again within a few minutes, the logbook counts it as one charge, but Mercedes bills it as two sessions. Until now the charge only showed the price of one of them, usually the second. It now shows the two added together, for example £5 + £13 = £18.
+- **Prices don't jump about.** The logbook now keeps each session Mercedes lists, so seeing the same list again changes nothing, and a list that shows only some sessions (MercedesME 2020 0.46.0 only shows the last one, and newer versions show an empty list for a while after a restart) can't lower a total it already worked out. If Mercedes corrects a session's price, the new price still replaces the old one, even when it is lower.
+- **When two charges are close together, each price goes to the right one.** A session is matched to the charge it overlaps most, and only to the nearest one when it overlaps none.
+- **Import history keeps Mercedes' prices.** Running Import history again replaces the charges in that time, and their Mercedes price used to be lost. It now comes back straight away.
+- **Deleting a trip can't be left half done.** It now happens in one step, so a crash at the wrong moment can't leave a trip in place that the logbook thinks you deleted.
+
+Prices Mercedes listed before this update are kept as they are. A split charge from before the update is put right the next time Mercedes lists both of its sessions (this month's and last month's charges, with MercedesME 2020 0.46.1 or newer).
+
 ## 0.38.0 (December 2026)
 
 Real prices for public charges, from Mercedes. Update, then reload the page.

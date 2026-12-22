@@ -231,7 +231,7 @@ Mercedes only lists public charges paid through Mercedes me Charge. A charge pai
 
 **Good to know**
 
-- The price can appear up to an hour or so after the charge. If Mercedes lists it later still, even days later, it is still matched to the right charge, because the match uses the session's own start and end times, not when it arrived. A price Mercedes corrects later replaces the old one.
+- The price can appear up to an hour or so after the charge. If Mercedes lists it later still, even days later, it is still matched to the right charge, because the match uses the session's own start and end times, not when it arrived. A price Mercedes corrects later replaces the old one. If a charge stops and starts again within a few minutes, the logbook counts one charge and Mercedes lists two sessions; the charge shows the two prices added together.
 - With MercedesME 2020 0.46.0, the sensor only shows the session that ended last. A public charge that Mercedes lists only after a newer charge is already showing (for example, two charges within the hour, or a home charge the same evening) never becomes "last", so it doesn't get its price, and keeps its place rate, or no price, as before. MercedesME 2020 0.46.1 and newer also list every session from this month and last on the same sensor, and the logbook reads that whole list, so late charges are found too.
 - Only the price and station name are used. Nothing is sent anywhere: the logbook only reads a sensor that MercedesME 2020 already has in Home Assistant.
 

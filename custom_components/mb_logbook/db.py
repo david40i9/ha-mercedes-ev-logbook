@@ -103,6 +103,16 @@ CREATE TABLE IF NOT EXISTS ignored_spots (
     lon REAL NOT NULL,
     ignored_ts REAL NOT NULL
 );
+-- Paid public sessions Mercedes listed (mbapi2020 0.46+), one row each, keyed by
+-- Mercedes' own start and end. A charge's Mercedes price is the sum of its sessions.
+CREATE TABLE IF NOT EXISTS mb_sessions (
+    car TEXT NOT NULL,
+    start_ts REAL NOT NULL,
+    end_ts REAL NOT NULL,
+    cost REAL NOT NULL,
+    station TEXT,
+    PRIMARY KEY (car, start_ts, end_ts)
+);
 -- Odometer spans of deleted trips, so the missed-trip check doesn't log them again
 CREATE TABLE IF NOT EXISTS deleted_spans (
     car TEXT NOT NULL,
@@ -768,12 +778,15 @@ class LogbookDB:
 
     def delete_trip(self, trip_id: int) -> None:
         """Delete a trip, keeping its odometer span so it isn't logged again as missed."""
-        self._exec(
-            "INSERT INTO deleted_spans (car, odo_start_km, odo_end_km) SELECT car, odo_start_km, odo_end_km "
-            "FROM trips WHERE id = ? AND odo_start_km IS NOT NULL AND odo_end_km IS NOT NULL",
-            (trip_id,),
-        )
-        self._exec("DELETE FROM trips WHERE id = ?", (trip_id,))
+        with self._lock:
+            assert self._conn is not None
+            with self._conn as c:  # one transaction: never marked deleted but still there
+                c.execute(
+                    "INSERT INTO deleted_spans (car, odo_start_km, odo_end_km) SELECT car, odo_start_km, odo_end_km "
+                    "FROM trips WHERE id = ? AND odo_start_km IS NOT NULL AND odo_end_km IS NOT NULL",
+                    (trip_id,),
+                )
+                c.execute("DELETE FROM trips WHERE id = ?", (trip_id,))
 
     def deleted_spans(self, car: str) -> list[tuple[float, float]]:
         rows = self._exec("SELECT odo_start_km, odo_end_km FROM deleted_spans WHERE car = ?", (car,))
@@ -823,24 +836,67 @@ class LogbookDB:
     def set_mercedes_price(
         self, car: str, start_ts: float, end_ts: float, cost: float, station: str | None
     ) -> int:
-        """Put the price Mercedes lists for a public session on the charge logged at the
-        same time (the one starting nearest to it). Charges at home are left alone.
-        Returns 1 if a charge took a new price or station, else 0."""
-        margin = MERCEDES_MATCH_S
+        """One session's price; see set_mercedes_sessions."""
+        return self.set_mercedes_sessions(car, [(start_ts, end_ts, cost, station)])
+
+    def set_mercedes_sessions(self, car: str, sessions: list[tuple[float, float, float, str | None]]) -> int:
+        """Keep the paid public sessions Mercedes lists, then give each away-from-home
+        charge the total of the sessions that belong to it. A charge that restarted
+        within a few minutes is one charge in the logbook but two sessions at Mercedes.
+
+        Sessions are kept by Mercedes' start and end, so the same list arriving again
+        changes nothing, a price Mercedes corrects replaces the old one, and a list that
+        shows only some sessions (mbapi2020 0.46.0, or just after a restart) can't drop
+        the ones seen before. Returns how many charges took a new price or station."""
         with self._lock:
             assert self._conn is not None
-            with self._conn:
-                row = self._conn.execute(
-                    "SELECT id, mb_cost, mb_station FROM charges WHERE car = ? AND at_home = 0 "
-                    "AND start_ts <= ? AND end_ts >= ? ORDER BY ABS(start_ts - ?) LIMIT 1",
-                    (car, end_ts + margin, start_ts - margin, start_ts),
-                ).fetchone()
-                if row is None or (row["mb_cost"] == cost and row["mb_station"] == station):
-                    return 0
-                self._conn.execute(
-                    "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = ?", (cost, station, row["id"])
+            with self._conn as c:
+                c.executemany(
+                    "INSERT INTO mb_sessions (car, start_ts, end_ts, cost, station) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT (car, start_ts, end_ts) DO UPDATE SET cost = excluded.cost, station = excluded.station",
+                    [(car, s, e, cost, station) for s, e, cost, station in sessions],
                 )
-            return 1
+                return self._price_from_sessions(c, car)
+
+    @staticmethod
+    def _price_from_sessions(c: sqlite3.Connection, car: str) -> int:
+        """Work out every away charge's Mercedes price again from the kept sessions.
+        Each session goes to one charge: the one it overlaps most, else the nearest
+        within MERCEDES_MATCH_S (Mercedes counts from payment to unplugging, the logbook
+        from charging on to off). Call inside a transaction. A charge with no session
+        keeps what it has (prices saved before 0.39.0 had no sessions kept)."""
+        margin = MERCEDES_MATCH_S
+        totals: dict[int, list] = {}
+        for s in c.execute(
+            "SELECT start_ts, end_ts, cost, station FROM mb_sessions WHERE car = ? ORDER BY start_ts", (car,)
+        ).fetchall():
+            best, best_key = None, None
+            for ch in c.execute(
+                "SELECT id, start_ts, end_ts FROM charges WHERE car = ? AND at_home = 0 "
+                "AND start_ts <= ? AND end_ts >= ?",
+                (car, s["end_ts"] + margin, s["start_ts"] - margin),
+            ):
+                overlap = min(ch["end_ts"], s["end_ts"]) - max(ch["start_ts"], s["start_ts"])
+                # Most overlap first; with none, the smallest gap, then the nearest start.
+                key = (overlap if overlap > 0 else 0.0, overlap, -abs(ch["start_ts"] - s["start_ts"]))
+                if best_key is None or key > best_key:
+                    best, best_key = ch["id"], key
+            if best is None:
+                continue
+            total = totals.setdefault(best, [0.0, None])
+            total[0] += s["cost"]
+            # The station of the latest session that names one.
+            total[1] = s["station"] or total[1]
+        changed = 0
+        for charge_id, (cost, station) in totals.items():
+            cost = round(cost, 4)
+            cur = c.execute(
+                "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = ? "
+                "AND (mb_cost IS NOT ? OR mb_station IS NOT ?)",
+                (cost, station, charge_id, cost, station),
+            )
+            changed += cur.rowcount
+        return changed
 
     def charges(
         self, car: str, start_ts: float, end_ts: float, limit: int = 2000
@@ -912,10 +968,27 @@ class LogbookDB:
                 ]
                 trip_rows = [_trip_row(t) for t in trips if not _was_deleted(t, spans)]
                 window = (car, start_ts, end_ts)
+                priced = self._conn.execute(
+                    "SELECT start_ts, end_ts, mb_cost, mb_station FROM charges WHERE car = ? AND start_ts >= ? "
+                    "AND start_ts < ? AND mb_cost IS NOT NULL",
+                    window,
+                ).fetchall()
                 self._conn.execute("DELETE FROM trips WHERE car = ? AND start_ts >= ? AND start_ts < ?", window)
                 self._conn.execute("DELETE FROM charges WHERE car = ? AND start_ts >= ? AND start_ts < ?", window)
                 self._conn.executemany(_insert_sql("trips", TRIP_COLS), trip_rows)
                 self._conn.executemany(_insert_sql("charges", CHARGE_COLS), charge_rows)
+                # The new charges take back the prices Mercedes listed for them: first
+                # as they were (prices saved before 0.39.0 have no sessions kept), then
+                # worked out again from the kept sessions.
+                for old in priced:
+                    self._conn.execute(
+                        "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = (SELECT id FROM charges "
+                        "WHERE car = ? AND at_home = 0 AND mb_cost IS NULL AND start_ts < ? AND end_ts > ? "
+                        "ORDER BY MIN(end_ts, ?) - MAX(start_ts, ?) DESC LIMIT 1)",
+                        (old["mb_cost"], old["mb_station"], car, old["end_ts"], old["start_ts"],
+                         old["end_ts"], old["start_ts"]),
+                    )
+                self._price_from_sessions(self._conn, car)
 
     def first_ts(self, car: str) -> float | None:
         rows = self._exec(
