@@ -300,10 +300,13 @@ class CarLogger:
                 timer()
         self._retry_timer = None
         charge = self._state.get("charge")
-        if charge and "off_ts" not in charge and charge.get("pw_last"):
-            # Still charging as we stop: count the power up to now, so if it ends
-            # while we're down, the session ends here rather than at the last change.
-            rules.add_power_sample(charge, time.time(), None, self._price())
+        if charge and "off_ts" not in charge:
+            if charge.get("pw_last"):
+                # Still charging as we stop: count the power up to now, so if it ends
+                # while we're down, the session ends here rather than at the last change.
+                rules.add_power_sample(charge, time.time(), None, self._price())
+            # Out of sight from now: if it is found stopped later, it stopped here.
+            charge.setdefault("lost_ts", time.time())
         await self._store.async_save(self._state)
 
     @callback
@@ -368,12 +371,20 @@ class CarLogger:
                 pass
             elif chg.state == "on" and not charge:
                 self._start_charge()
+            elif chg.state == "on" and "off_ts" in charge:
+                # It had paused just before the restart and is charging again.
+                if now < charge["off_ts"] + CHARGE_GAP_MINUTES * 60:
+                    self._resume_charge(charge)  # within the gap: the same charge
+                else:
+                    self.hass.async_create_task(self._async_end_then_start_charge())
+            elif chg.state == "on":
+                charge.pop("lost_ts", None)  # still charging, as when we went down
             elif chg.state != "on" and charge:
                 if "off_ts" not in charge:
                     # It stopped while Home Assistant was down: end it at the last thing
                     # we saw, so the downtime isn't counted as charging.
-                    last = charge.get("pw_last")
-                    charge["off_ts"] = max(charge.get("last_ts") or 0, last[0] if last else 0) or charge["start_ts"]
+                    charge["off_ts"] = rules.last_seen(charge)
+                    charge.pop("lost_ts", None)
                     rules.add_power_sample(charge, charge["off_ts"], 0.0, None)
                 self._schedule_charge_end(0)
         for entity_id, kind in self._plugs.items():
@@ -1004,29 +1015,53 @@ class CarLogger:
 
     @callback
     def _on_charging(self, new: State | None) -> None:
-        if new is None or new.state in UNKNOWN_STATES:
-            return
         charge = self._state.get("charge")
+        if new is None or new.state in UNKNOWN_STATES:
+            if charge and "off_ts" not in charge and "lost_ts" not in charge:
+                # Out of sight: if it is "off" when seen again, it stopped about now.
+                charge["lost_ts"] = time.time()
+                self._save()
+            return
         if new.state == "on":
             if self._charge_end_timer:
                 self._charge_end_timer()
                 self._charge_end_timer = None
             if not charge:
                 self._start_charge()
-            elif charge.pop("off_ts", None) is not None:
-                charge.pop("soc_end", None)  # charging again, so it ends later
-                if not self.conf.get(CONF_CHARGE_POWER):
-                    return
-                # Resumed within the gap: power flows again at the current reading,
-                # which may not change (and so send no event) after the pause.
-                power = _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
-                rules.add_power_sample(charge, time.time(), power or 0.0, self._price())
+            elif "off_ts" in charge:
+                self._resume_charge(charge)
+            else:
+                charge.pop("lost_ts", None)  # charging all along
         elif charge:
-            charge.setdefault("off_ts", time.time())  # when it really stopped
+            if "off_ts" not in charge:
+                # When it really stopped: now, or when it was last seen running if the
+                # sensor was unavailable meanwhile (that time wasn't charging).
+                charge["off_ts"] = rules.last_seen(charge) if "lost_ts" in charge else time.time()
+                charge.pop("lost_ts", None)
             # No power flows while stopped (in case charging resumes within the gap).
             rules.add_power_sample(charge, charge["off_ts"], 0.0, self._price())
             self._save()
-            self._schedule_charge_end(CHARGE_GAP_MINUTES * 60)
+            self._schedule_charge_end(max(0.0, charge["off_ts"] + CHARGE_GAP_MINUTES * 60 - time.time()))
+
+    @callback
+    def _resume_charge(self, charge: dict[str, Any]) -> None:
+        """Charging again within the gap after a pause: the same charge."""
+        charge.pop("off_ts", None)
+        charge.pop("lost_ts", None)
+        charge.pop("soc_end", None)  # charging again, so it ends later
+        if self.conf.get(CONF_CHARGE_POWER):
+            # Power flows again at the current reading, which may not change (and so
+            # send no event) after the pause.
+            power = _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
+            rules.add_power_sample(charge, time.time(), power or 0.0, self._price())
+        self._save()
+
+    async def _async_end_then_start_charge(self) -> None:
+        """Charging again after the gap had passed while Home Assistant was down: the
+        paused charge is over, and this is a new one."""
+        await self._async_end_charge()
+        if self._state.get("charge") is None:
+            self._start_charge()
 
     @callback
     def _start_charge(self) -> None:
@@ -1290,6 +1325,10 @@ class CarLogger:
         power = _num(event.data["new_state"])
         if charge is None or power is None or "off_ts" in charge:
             return
+        if "lost_ts" in charge:
+            if power <= 0:
+                return  # stopped out of sight: the charging sensor's "off" ends it then
+            charge.pop("lost_ts")  # power flowing, so it was charging all along
         if power > (charge.get("max_power_kw") or 0):
             charge["max_power_kw"] = power
         rules.add_power_sample(charge, time.time(), power, self._price())

@@ -130,3 +130,30 @@ test("the labelling tip shows until a trip has a label or it is closed", () => {
   card._hass.user.is_admin = false;
   assert.equal(card._labelTip(), "");
 });
+
+test("a route that arrives after another trip was opened is not drawn on it", async () => {
+  const { card } = loadCard();
+  const box = { style: {}, innerHTML: "" };
+  card.shadowRoot = { getElementById: (id) => (id === "mapbox" ? box : null) };
+  card._trips = [trip(1, "Business", 5, 1), trip(2, "Business", 7, 2)];
+  let release;
+  card._hass = { callWS: () => new Promise((r) => (release = r)) };
+  const drawn = [];
+  card._drawMap = (opts) => drawn.push(opts);
+  card._slot = () => 0;
+  card._open = 1;
+  const showing = card.constructor.prototype._showMap.call(card, 1);
+  card._open = 2; // trip 2 opened before trip 1's route arrived
+  release([[0, 52, -1], [1, 52.1, -1.1]]);
+  await showing;
+  assert.equal(drawn.length, 0);
+});
+
+test("naming a stop starts the circle on that stop, even before its route loads", async () => {
+  const { card } = loadCard();
+  card.shadowRoot = { getElementById: () => null };
+  const t = { ...trip(1, "Business", 5, 1), start_lat: 51.5, start_lon: -0.12, end_lat: 52.52, end_lon: -0.1 };
+  const e = card._stopEdit(t, "start");
+  assert.deepEqual([e.lat, e.lon, e.radius], [51.5, -0.12, 100]);
+  assert.equal(card._stopEdit({ ...t, end_lat: null }, "end"), null);
+});

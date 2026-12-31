@@ -91,6 +91,14 @@ def add_power_sample(
     charge["pw_last"] = [ts, power_kw if power_kw is not None else (last[1] if last else 0.0), price]
 
 
+def last_seen(charge: dict[str, Any]) -> float:
+    """The last moment a charge was seen running, for one that stopped out of sight
+    (sensors unavailable, or Home Assistant down): the later of when the charging
+    sensor was lost, the last meter step and the last power reading."""
+    pw = charge.get("pw_last")
+    return max(charge.get("lost_ts") or 0, charge.get("last_ts") or 0, pw[0] if pw else 0) or charge["start_ts"]
+
+
 def meter_step(old: float | None, new: float, elapsed_s: float) -> float:
     """kWh a total-energy meter added since its last good reading (0 for a glitch).
 

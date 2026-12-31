@@ -356,18 +356,25 @@ class _Replay:
             self.trip["counter_last"] = value
         elif eid == c.get(CONF_CHARGING):
             if st.state in UNKNOWN_STATES:
+                if self.charge is not None and "off_ts" not in self.charge:
+                    self.charge.setdefault("lost_ts", ts)  # the live logger's rule
                 return
             if st.state == "on":
                 if self.charge is None:
                     self.start_charge(ts)
+                elif "off_ts" not in self.charge:
+                    self.charge.pop("lost_ts", None)  # charging all along
                 elif self.charge.pop("off_ts", None) is not None:
                     # Resumed within the gap: the live logger's rule.
                     self.charge.pop("soc_end", None)
                     if c.get(CONF_CHARGE_POWER):
                         rules.add_power_sample(self.charge, ts, self._val(CONF_CHARGE_POWER) or 0.0, self._price())
             elif self.charge is not None and "off_ts" not in self.charge:
-                self.charge["off_ts"] = ts
-                rules.add_power_sample(self.charge, ts, 0.0, self._price())
+                # Stopped while out of sight: at the last moment it was seen running.
+                off = rules.last_seen(self.charge) if "lost_ts" in self.charge else ts
+                self.charge.pop("lost_ts", None)
+                self.charge["off_ts"] = off
+                rules.add_power_sample(self.charge, off, 0.0, self._price())
         elif eid == c.get(CONF_PRICE):
             if self.charge is not None and "off_ts" not in self.charge and self.charge.get("pw_last"):
                 rules.add_power_sample(self.charge, ts, None, _price_of(st))
@@ -399,6 +406,10 @@ class _Replay:
             if p and p > 0:
                 self.charge["last_ts"] = ts
             if p is not None and "off_ts" not in self.charge:
+                if "lost_ts" in self.charge:
+                    if p <= 0:
+                        return  # the live logger's rule: "off" ends it when last seen
+                    self.charge.pop("lost_ts")
                 rules.add_power_sample(self.charge, ts, p, self._price())
 
 

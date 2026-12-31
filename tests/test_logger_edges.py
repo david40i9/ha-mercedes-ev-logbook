@@ -870,3 +870,95 @@ async def test_a_drive_too_short_to_be_a_missed_trip_is_not_lost(ha, car, advanc
     await restart(ha, car)
     await wait(advance, 5)
     assert [t["distance_km"] for t in await trips(ha, car)] == [12.5]
+
+
+# ----- charges seen through unavailable sensors and restarts (0.40.0) --------------------
+
+
+async def test_charge_ends_where_it_was_last_seen_when_sensors_drop_out(ha, car, advance):
+    """7 kW for an hour, then the car's sensors are unavailable for 4 hours and come back
+    "off": the charge stopped out of sight, so those 4 hours aren't charging."""
+    set_car(ha, soc=60, charging="on", power=7)
+    await advance(hours=1)
+    set_car(ha, soc=67)
+    ha.states.async_set("binary_sensor.car_charging", "unavailable")
+    ha.states.async_set("sensor.car_power", "unavailable")
+    await advance(hours=4)
+    set_car(ha, charging="off", power=0)
+    await advance(minutes=11)
+    [c] = await charges(ha, car)
+    assert c["kwh"] == pytest.approx(7, abs=0.3)
+    assert c["end_ts"] - c["start_ts"] == pytest.approx(3600, abs=90)
+
+
+async def test_charge_carries_on_when_sensors_come_back_on(ha, car, advance):
+    """Unavailable for a while and then still charging: nothing changes."""
+    set_car(ha, soc=60, charging="on", power=7)
+    await advance(hours=1)
+    ha.states.async_set("binary_sensor.car_charging", "unavailable")
+    await advance(minutes=30)
+    set_car(ha, charging="on")
+    await advance(minutes=30)
+    set_car(ha, soc=74, charging="off", power=0)
+    await advance(minutes=11)
+    [c] = await charges(ha, car)
+    assert c["kwh"] == pytest.approx(14, abs=0.3)
+
+
+async def test_charge_ends_at_shutdown_when_found_stopped_after_unavailable(ha, car, advance):
+    """HA was down for 4 hours, and its sensors were unavailable for a minute after it
+    started again: the charge ends when HA went down, not when "off" came in."""
+    set_car(ha, soc=60, charging="on", power=7)
+    await advance(hours=1)
+    set_car(ha, soc=67)
+    await ha.config_entries.async_unload(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(hours=4)
+    ha.states.async_set("binary_sensor.car_charging", "unavailable")
+    ha.states.async_set("sensor.car_power", "unavailable")
+    await ha.config_entries.async_setup(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(minutes=1)
+    set_car(ha, charging="off", power=0)
+    await advance(minutes=11)
+    [c] = await charges(ha, car)
+    assert c["kwh"] == pytest.approx(7, abs=0.3)
+
+
+async def test_restart_in_the_pause_then_charging_again_is_one_charge(ha, car, advance):
+    """Charging paused, HA restarted 2 minutes later and found it charging again: the
+    rest of the charge is counted, not lost."""
+    set_car(ha, soc=50, charging="on", power=7)
+    await advance(hours=1)
+    set_car(ha, soc=57, charging="off", power=0)
+    await advance(minutes=2)
+    await restart(ha, car, lambda: set_car(ha, charging="on", power=7))
+    await advance(hours=2)
+    set_car(ha, soc=71, power=7.1)
+    await advance(hours=1)
+    set_car(ha, soc=78, charging="off", power=0)
+    await advance(minutes=11)
+    [c] = await charges(ha, car)
+    assert c["kwh"] == pytest.approx(28, abs=0.7)
+    assert c["soc_end"] == 78
+
+
+async def test_restart_after_the_pause_then_charging_again_is_a_new_charge(ha, car, advance):
+    """Charging paused and HA was down past the gap: the first charge ends at the pause,
+    and the charging found after the restart is a charge of its own."""
+    set_car(ha, soc=50, charging="on", power=7)
+    await advance(hours=1)
+    set_car(ha, soc=57, charging="off", power=0)
+    await ha.config_entries.async_unload(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(minutes=30)
+    set_car(ha, soc=57, charging="on", power=7)
+    await ha.config_entries.async_setup(car.entry_id)
+    await ha.async_block_till_done()
+    await advance(hours=1)
+    set_car(ha, soc=64, charging="off", power=0)
+    await advance(minutes=11)
+    first, second = sorted(await charges(ha, car), key=lambda c: c["start_ts"])
+    assert first["kwh"] == pytest.approx(7, abs=0.3)
+    assert first["soc_end"] == 57
+    assert second["kwh"] == pytest.approx(7, abs=0.3)
