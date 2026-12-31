@@ -84,3 +84,4 @@ Small gaps in the logic, known and left for now because they are rare. Fix one i
 - [x] Labels easier to find: "Add label" and "Default label" instead of an empty box, and a tip above the trips until one has a label (0.37.2)
 - [x] Public charges take the price and station Mercedes lists (mbapi2020 0.46+, main Mercedes account), unless the place has a rate (0.38.0)
 - [x] A public charge Mercedes bills as several sessions costs all of them; Import history keeps Mercedes prices; deleting a trip is one transaction (0.39.0)
+- [x] Charges end where they were last seen when sensors drop out; a restart in a charging pause keeps the rest; each Mercedes payment lands on one charge only; card: naming a stop, route races, Enter in the type box (0.40.0)

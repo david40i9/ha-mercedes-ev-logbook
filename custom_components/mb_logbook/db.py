@@ -143,6 +143,9 @@ MIGRATIONS = (
     # The price and station Mercedes lists for a public charge (mbapi2020 0.46+)
     ("charges", "mb_cost", "REAL"),
     ("charges", "mb_station", "TEXT"),
+    # 1 = mb_cost was worked out from kept sessions (0.40.0+), so it is cleared again
+    # if its sessions move to another charge; prices saved by 0.38.0 stay as they are
+    ("charges", "mb_from_sessions", "INTEGER"),
 )
 
 TRIP_COLS = (
@@ -317,6 +320,15 @@ class LogbookDB:
                 cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                 if col not in cols:
                     self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+                    if col == "mb_from_sessions":
+                        # Up from 0.39.0: a price with a kept session near it came from
+                        # the sessions; one without is a 0.38.0 price and stays put.
+                        self._conn.execute(
+                            "UPDATE charges SET mb_from_sessions = 1 WHERE mb_cost IS NOT NULL AND EXISTS "
+                            "(SELECT 1 FROM mb_sessions s WHERE s.car = charges.car "
+                            "AND s.start_ts <= charges.end_ts + ? AND s.end_ts >= charges.start_ts - ?)",
+                            (MERCEDES_MATCH_S, MERCEDES_MATCH_S),
+                        )
             self._conn.commit()
 
     def close(self) -> None:
@@ -861,28 +873,52 @@ class LogbookDB:
     @staticmethod
     def _price_from_sessions(c: sqlite3.Connection, car: str) -> int:
         """Work out every away charge's Mercedes price again from the kept sessions.
-        Each session goes to one charge: the one it overlaps most, else the nearest
-        within MERCEDES_MATCH_S (Mercedes counts from payment to unplugging, the logbook
-        from charging on to off). Call inside a transaction. A charge with no session
-        keeps what it has (prices saved before 0.39.0 had no sessions kept)."""
+        Each session goes to one charge: the one it overlaps most. A session that
+        overlaps none goes to the nearest charge within MERCEDES_MATCH_S (Mercedes counts
+        from payment to unplugging, the logbook from charging on to off), but only to a
+        charge no session overlaps: one that has its own session isn't also given a
+        neighbour's, which belongs to a charge the logbook didn't see.
+
+        A charge whose sessions have all gone to another charge (it was nearest until
+        that charge was logged) loses its price again. A price saved before the sessions
+        were kept (0.38.0) has no sessions and stays as it is. Call inside a transaction."""
         margin = MERCEDES_MATCH_S
-        totals: dict[int, list] = {}
-        for s in c.execute(
+        sessions = c.execute(
             "SELECT start_ts, end_ts, cost, station FROM mb_sessions WHERE car = ? ORDER BY start_ts", (car,)
-        ).fetchall():
-            best, best_key = None, None
+        ).fetchall()
+        matches: list[tuple[sqlite3.Row, int | None]] = []
+        overlapped: set[int] = set()
+        near: dict[int, list[sqlite3.Row]] = {}
+        for i, s in enumerate(sessions):
+            best, best_overlap = None, 0.0
+            near[i] = []
             for ch in c.execute(
                 "SELECT id, start_ts, end_ts FROM charges WHERE car = ? AND at_home = 0 "
                 "AND start_ts <= ? AND end_ts >= ?",
                 (car, s["end_ts"] + margin, s["start_ts"] - margin),
             ):
                 overlap = min(ch["end_ts"], s["end_ts"]) - max(ch["start_ts"], s["start_ts"])
-                # Most overlap first; with none, the smallest gap, then the nearest start.
-                key = (overlap if overlap > 0 else 0.0, overlap, -abs(ch["start_ts"] - s["start_ts"]))
-                if best_key is None or key > best_key:
-                    best, best_key = ch["id"], key
+                if overlap > best_overlap:
+                    best, best_overlap = ch["id"], overlap
+                near[i].append(ch)
+            if best is not None:
+                overlapped.add(best)
+            matches.append((s, best))
+        totals: dict[int, list] = {}
+        for i, (s, best) in enumerate(matches):
             if best is None:
-                continue
+                # No overlap: the smallest gap, then the nearest start, among charges
+                # that have no session of their own.
+                free = [ch for ch in near[i] if ch["id"] not in overlapped]
+                if not free:
+                    continue
+                best = max(
+                    free,
+                    key=lambda ch: (
+                        min(ch["end_ts"], s["end_ts"]) - max(ch["start_ts"], s["start_ts"]),
+                        -abs(ch["start_ts"] - s["start_ts"]),
+                    ),
+                )["id"]
             total = totals.setdefault(best, [0.0, None])
             total[0] += s["cost"]
             # The station of the latest session that names one.
@@ -891,12 +927,19 @@ class LogbookDB:
         for charge_id, (cost, station) in totals.items():
             cost = round(cost, 4)
             cur = c.execute(
-                "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = ? "
-                "AND (mb_cost IS NOT ? OR mb_station IS NOT ?)",
+                "UPDATE charges SET mb_cost = ?, mb_station = ?, mb_from_sessions = 1 WHERE id = ? "
+                "AND (mb_cost IS NOT ? OR mb_station IS NOT ? OR mb_from_sessions IS NOT 1)",
                 (cost, station, charge_id, cost, station),
             )
             changed += cur.rowcount
-        return changed
+        # Prices from sessions that now belong to another charge.
+        ids = list(totals)
+        cur = c.execute(
+            "UPDATE charges SET mb_cost = NULL, mb_station = NULL, mb_from_sessions = NULL "
+            f"WHERE car = ? AND mb_from_sessions = 1 AND id NOT IN ({', '.join('?' for _ in ids)})",
+            (car, *ids),
+        )
+        return changed + cur.rowcount
 
     def charges(
         self, car: str, start_ts: float, end_ts: float, limit: int = 2000
@@ -918,6 +961,7 @@ class LogbookDB:
                 d["place_id"] = p["id"]
             d["kwh"], d["kwh_source"] = charge_energy(d)
             d["station"] = d.pop("mb_station", None)
+            d.pop("mb_from_sessions", None)
             self._apply_rate(d, rates)
             out.append(d)
         return out
@@ -969,7 +1013,8 @@ class LogbookDB:
                 trip_rows = [_trip_row(t) for t in trips if not _was_deleted(t, spans)]
                 window = (car, start_ts, end_ts)
                 priced = self._conn.execute(
-                    "SELECT start_ts, end_ts, mb_cost, mb_station FROM charges WHERE car = ? AND start_ts >= ? "
+                    "SELECT start_ts, end_ts, mb_cost, mb_station, mb_from_sessions FROM charges "
+                    "WHERE car = ? AND start_ts >= ? "
                     "AND start_ts < ? AND mb_cost IS NOT NULL",
                     window,
                 ).fetchall()
@@ -982,10 +1027,12 @@ class LogbookDB:
                 # worked out again from the kept sessions.
                 for old in priced:
                     self._conn.execute(
-                        "UPDATE charges SET mb_cost = ?, mb_station = ? WHERE id = (SELECT id FROM charges "
+                        "UPDATE charges SET mb_cost = ?, mb_station = ?, mb_from_sessions = ? "
+                        "WHERE id = (SELECT id FROM charges "
                         "WHERE car = ? AND at_home = 0 AND mb_cost IS NULL AND start_ts < ? AND end_ts > ? "
                         "ORDER BY MIN(end_ts, ?) - MAX(start_ts, ?) DESC LIMIT 1)",
-                        (old["mb_cost"], old["mb_station"], car, old["end_ts"], old["start_ts"],
+                        (old["mb_cost"], old["mb_station"], old["mb_from_sessions"], car,
+                         old["end_ts"], old["start_ts"],
                          old["end_ts"], old["start_ts"]),
                     )
                 self._price_from_sessions(self._conn, car)

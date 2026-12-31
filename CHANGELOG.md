@@ -2,6 +2,17 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.40.0 (December 2026)
+
+Charges logged more accurately, Mercedes prices on the right charge, and three fixes on the dashboard card. Update, then reload the page.
+
+- **A home charge no longer counts time when the car couldn't be seen.** If the car's sensors went unavailable while it was charging (or Home Assistant was off), and it had finished by the time they came back, the logbook used to count all the hours in between as charging at the last power it saw. A one-hour charge could show five times the kWh and cost. The charge now ends when it was last seen charging. If it is still charging when the sensors come back, nothing changes.
+- **A restart during a short pause in charging no longer loses the rest of the charge.** If charging paused, Home Assistant restarted in the next few minutes, and the car then carried on charging, everything after the restart was missed. It is now added to the same charge. If the restart came more than 10 minutes after the pause, the first charge ends at the pause and the new charging is logged as a charge of its own.
+- **Each Mercedes payment goes on the right charge, and only once.** Two cases are put right. If Mercedes listed a payment in the few minutes before its charge was saved, it could be put on an earlier charge nearby as well, and stay there. And a charge that already had its own payment could take a second one, 20 minutes later, that belonged to a charge the logbook never saw. Now a charge with its own payment never takes a neighbour's, and a price that moves to the right charge is taken off the wrong one. Prices from 0.38.0, which were saved before payments were kept, stay as they are.
+- **Naming a stop puts the place in the right spot, even if you're quick.** On the Trips tab, typing a name and pressing Save before the map had loaded could save the place where another place's editor had last been. The circle now starts on the stop straight away.
+- **A trip's route can no longer appear on another trip.** Opening one trip and then another before the first route had loaded could show the first trip's route on the second.
+- **Enter saves a new trip type.** Choosing "Other…", typing a name and pressing Enter (or Done on a phone keyboard) used to close the box without saving. It now saves, as OK does.
+
 ## 0.39.0 (December 2026)
 
 Mercedes prices for public charges, put right in three cases. Update, then reload the page.

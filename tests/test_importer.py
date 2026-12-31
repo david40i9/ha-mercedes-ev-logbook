@@ -392,3 +392,21 @@ async def test_import_does_not_make_an_instant_trip_from_a_long_odometer_gap(ha,
     assert await trips(ha, entry) == []
     _, rep_t, _ = await replay(ha, entry, start)
     assert rep_t == []
+
+
+async def test_import_matches_live_when_sensors_drop_out_mid_charge(ha, car, advance):
+    """The charging sensor unavailable for hours, then "off": both end the charge when it
+    was last seen running."""
+    start = dt_util.utcnow()
+    set_car(ha, soc=60, charging="on", power=7)
+    await advance(hours=1)
+    set_car(ha, soc=67)
+    ha.states.async_set("binary_sensor.car_charging", "unavailable")
+    ha.states.async_set("sensor.car_power", "unavailable")
+    await advance(hours=4)
+    set_car(ha, charging="off", power=0)
+    await advance(minutes=11)
+    live = await charges(ha, car)
+    _, _, rep = await replay(ha, car, start)
+    assert pick(rep, COMPARE_CHARGE) == pick(live, COMPARE_CHARGE)
+    assert rep[0]["kwh"] == pytest.approx(7, abs=0.3)

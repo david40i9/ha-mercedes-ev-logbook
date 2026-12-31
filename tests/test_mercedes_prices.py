@@ -137,3 +137,69 @@ def test_reimport_keeps_a_price_saved_before_sessions_were_kept(tmp_path):
     db.replace_between("c", 0, 1e12, [], [new])
     row = db.charges("c", 0, 1e12)[0]
     assert (row["start_ts"], row["cost"], row["station"]) == (10_060, 9.5, "Gym")
+
+
+AWAY_CHARGE = {"car": "c", "soc_start": 20, "soc_end": 80, "kwh_car": 30, "at_home": False}
+
+
+def _costs(db):
+    return [(c["start_ts"], c["cost"]) for c in sorted(db.charges("c", 0, 1e12), key=lambda c: c["start_ts"])]
+
+
+def test_a_price_moves_to_the_charge_logged_after_its_session(tmp_path):
+    """The session was listed before its own charge was saved, so for a few minutes the
+    nearest charge (paid another way) had it. Once its charge is saved, it moves there
+    and the other charge loses it again."""
+    db = LogbookDB(str(tmp_path / "t.db"))
+    db.open()
+    db.add_charge({**AWAY_CHARGE, "start_ts": 10_000, "end_ts": 11_200})
+    session = [(11_900, 13_600, 13.0, "X")]
+    db.set_mercedes_sessions("c", session)
+    assert _costs(db) == [(10_000, 13.0)]
+    db.add_charge({**AWAY_CHARGE, "start_ts": 11_950, "end_ts": 13_550})
+    db.set_mercedes_sessions("c", session)
+    assert _costs(db) == [(10_000, None), (11_950, 13.0)]
+
+
+def test_a_charge_with_its_own_session_never_takes_a_neighbours(tmp_path):
+    """A second session 20 minutes later belongs to a charge the logbook didn't see."""
+    db = LogbookDB(str(tmp_path / "t.db"))
+    db.open()
+    db.add_charge({**AWAY_CHARGE, "start_ts": 10_000, "end_ts": 11_200})
+    db.set_mercedes_sessions("c", [(9_950, 11_250, 10.0, "X"), (12_400, 13_600, 8.0, "X")])
+    assert _costs(db) == [(10_000, 10.0)]
+
+
+def test_up_from_039_a_session_price_can_still_move(tmp_path):
+    """A price 0.39.0 worked out from a kept session is marked as such by the upgrade,
+    so it can move to the right charge later; a 0.38.0 price with no session stays."""
+    db = LogbookDB(str(tmp_path / "t.db"))
+    db.open()
+    db.add_charge({**AWAY_CHARGE, "start_ts": 10_000, "end_ts": 11_200})
+    db.add_charge({**AWAY_CHARGE, "start_ts": 50_000, "end_ts": 51_000})
+    db.set_mercedes_sessions("c", [(11_900, 13_600, 13.0, "X")])
+    db._exec("UPDATE charges SET mb_cost = 7 WHERE start_ts = 50000")
+    db._exec("ALTER TABLE charges DROP COLUMN mb_from_sessions")  # as 0.39.0 left it
+    db.close()
+    db.open()
+    db.add_charge({**AWAY_CHARGE, "start_ts": 11_950, "end_ts": 13_550})
+    db.set_mercedes_sessions("c", [])
+    assert _costs(db) == [(10_000, None), (11_950, 13.0), (50_000, 7.0)]
+
+
+async def test_a_session_listed_before_its_charge_is_saved_ends_on_that_charge(ha, car, advance):
+    """Through the live logger: charge 1 paid another way, charge 2 paid through Mercedes
+    and listed in the minutes between stopping and being saved."""
+    await advance(minutes=1)
+    await drive(ha, advance, km=20)
+    await _away_charge(ha, advance, mins=20, soc0=40, soc1=50)
+    await advance(minutes=12)
+    s, e = await _away_charge(ha, advance, mins=30, soc0=50, soc1=70)
+    lg = car.runtime_data
+    await advance(minutes=3)
+    await lg._async_mb_price([(s - 60, e + 60, 13.0, "X")])
+    await advance(minutes=10)
+    await lg._async_mb_price([(s - 60, e + 60, 13.0, "X")])
+    await ha.async_block_till_done()
+    got = sorted((await charges(ha, car)), key=lambda c: c["start_ts"])
+    assert [c["cost"] for c in got] == [None, 13.0]

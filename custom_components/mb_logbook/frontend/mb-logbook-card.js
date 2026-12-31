@@ -556,9 +556,11 @@ class MBLogbookCard extends HTMLElement {
           <h3>${esc(title)}</h3>
           ${text ? `<p>${esc(text)}</p>` : ""}
           ${input != null ? `<input maxlength=30 placeholder="${esc(input)}" autocomplete=off>` : ""}
-          <div class=askbtns><button class=btn value=cancel type=submit formnovalidate>Cancel</button><button class="btn ${danger ? "danger solid" : "primary"}" value=ok type=submit>${esc(ok)}</button></div>
+          <div class=askbtns><button class=btn value=cancel type=button>Cancel</button><button class="btn ${danger ? "danger solid" : "primary"}" value=ok type=submit>${esc(ok)}</button></div>
         </form>`;
       const field = d.querySelector("input");
+      // Cancel is a plain button, so Enter (or Done on a phone keyboard) presses OK.
+      d.querySelector("button[value=cancel]").addEventListener("click", () => d.close("cancel"));
       d.addEventListener("close", () => {
         const yes = d.returnValue === "ok";
         d.remove();
@@ -1253,6 +1255,7 @@ class MBLogbookCard extends HTMLElement {
       b.addEventListener("click", () => {
         this._tab = b.dataset.tab;
         this._naming = null;
+        this._edit = null;
         this._open = null;
         this._openPlace = null;
         this._render();
@@ -1514,7 +1517,13 @@ class MBLogbookCard extends HTMLElement {
         ev.stopPropagation();
         const id = Number(b.dataset.id);
         this._naming = { kind: b.dataset.kind, id, end: b.dataset.end };
-        if (b.dataset.kind === "trip") this._open = id;
+        // The circle starts on this stop straight away, not once its route has loaded:
+        // a quick Save would otherwise use a circle left from another place's editor.
+        this._edit = null;
+        if (b.dataset.kind === "trip") {
+          this._open = id;
+          this._edit = this._stopEdit(this._trips.find((t) => t.id === id), b.dataset.end);
+        }
         this._render();
         if (b.dataset.kind === "trip") this._showMap(id);
         else if (b.dataset.kind === "unnamed") this._showNamingMap(this._unnamed[id].lat, this._unnamed[id].lon);
@@ -1557,6 +1566,7 @@ class MBLogbookCard extends HTMLElement {
       });
       root.getElementById("pcancel").addEventListener("click", () => {
         this._naming = null;
+        this._edit = null;
         this._render();
         if (this._open != null) this._showMap(this._open);
       });
@@ -1565,6 +1575,7 @@ class MBLogbookCard extends HTMLElement {
       const p = this._places.find((x) => x.id === Number(tr.dataset.place));
       const toggle = () => {
         this._openPlace = this._openPlace === p.id ? null : p.id;
+        this._edit = null;
         this._render();
         if (this._openPlace != null) this._showPlaceMap(p);
       };
@@ -1618,9 +1629,17 @@ class MBLogbookCard extends HTMLElement {
     return !!customElements.get("ha-map");
   }
 
+  /** An editable circle on one end of a trip, while naming that stop. */
+  _stopEdit(trip, end) {
+    const lat = end === "start" ? trip?.start_lat : trip?.end_lat;
+    const lon = end === "start" ? trip?.start_lon : trip?.end_lon;
+    if (lat == null || lon == null) return null;
+    const r = Number(this.shadowRoot.getElementById("pradius")?.value || 100);
+    return { lat, lon, radius: r, anchors: [[lat, lon]] };
+  }
+
   async _showMap(id) {
-    const box = this.shadowRoot.getElementById("mapbox");
-    if (!box) return;
+    if (!this.shadowRoot.getElementById("mapbox")) return;
     const trip = this._trips.find((t) => t.id === id);
     let points = [];
     try {
@@ -1628,6 +1647,9 @@ class MBLogbookCard extends HTMLElement {
     } catch (e) {
       /* no points */
     }
+    // Another trip opened (or the page changed) while this route loaded: not for it.
+    const box = this.shadowRoot.getElementById("mapbox");
+    if (this._open !== id || !box) return;
     points = points.filter((p) => p[1] != null && p[2] != null);
     const paths = [];
     // The route in its label's colour, read out as a plain value for the map.
@@ -1645,13 +1667,8 @@ class MBLogbookCard extends HTMLElement {
     // While naming one end, show it as an editable place and zoom to it.
     let edit = false;
     if (this._naming?.kind === "trip" && this._naming.id === id) {
-      const lat = this._naming.end === "start" ? trip.start_lat : trip.end_lat;
-      const lon = this._naming.end === "start" ? trip.start_lon : trip.end_lon;
-      if (lat != null) {
-        const r = Number(this.shadowRoot.getElementById("pradius")?.value || 100);
-        this._edit = { lat, lon, radius: r, anchors: [[lat, lon]] };
-        edit = true;
-      }
+      this._edit ||= this._stopEdit(trip, this._naming.end);
+      edit = !!this._edit;
     }
     if (!paths.length && !edit) {
       box.style.height = "auto"; // no map, so no empty map-sized gap
@@ -1882,7 +1899,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.39.0";
+const CARD_VERSION = "0.40.0";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);
