@@ -203,3 +203,15 @@ async def test_a_session_listed_before_its_charge_is_saved_ends_on_that_charge(h
     await ha.async_block_till_done()
     got = sorted((await charges(ha, car)), key=lambda c: c["start_ts"])
     assert [c["cost"] for c in got] == [None, 13.0]
+
+
+def test_reimport_joining_two_old_prices_keeps_both(tmp_path):
+    """Two charges priced by 0.38.0 (no sessions kept) become one on re-import: it costs both."""
+    db = LogbookDB(str(tmp_path / "t.db"))
+    db.open()
+    db.add_charge({**AWAY_CHARGE, "start_ts": 10_000, "end_ts": 11_000})
+    db.add_charge({**AWAY_CHARGE, "start_ts": 11_500, "end_ts": 13_000})
+    db._exec("UPDATE charges SET mb_cost = 5 WHERE start_ts = 10000")
+    db._exec("UPDATE charges SET mb_cost = 13 WHERE start_ts = 11500")
+    db.replace_between("c", 0, 1e12, [], [{**AWAY_CHARGE, "start_ts": 10_000, "end_ts": 13_000}])
+    assert _costs(db) == [(10_000, 18.0)]

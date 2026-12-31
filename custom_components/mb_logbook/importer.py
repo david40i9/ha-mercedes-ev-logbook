@@ -41,7 +41,7 @@ from .const import (
 )
 from . import rules
 from .temperature import temp_c, temp_source
-from .logger import MOVE_TRIGGER_M, STALE_MINUTES, CarLogger, _moved_m, _num, _price_of, _to_km
+from .logger import MOVE_TRIGGER_M, STALE_MINUTES, CarLogger, _kw, _kwh, _moved_m, _num, _price_of, _to_km
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,6 +84,11 @@ class _Replay:
     def _val(self, key: str) -> float | None:
         eid = self.conf.get(key)
         return _num(self.cur.get(eid)) if eid else None
+
+    def _kw(self) -> float | None:
+        """The charging power now, in kW."""
+        eid = self.conf.get(CONF_CHARGE_POWER)
+        return _kw(self.cur.get(eid)) if eid else None
 
     def _price(self) -> float | None:
         eid = self.conf.get(CONF_PRICE)
@@ -207,7 +212,7 @@ class _Replay:
             "last_ts": ts,
         }
         if self.conf.get(CONF_CHARGE_POWER):
-            power = self._val(CONF_CHARGE_POWER) or 0.0
+            power = self._kw() or 0.0
             rules.add_power_sample(self.charge, ts, power, self._price())
             self.charge["max_power_kw"] = max(power, 0.0)  # the live logger's rule
         self.park["charged"] = True
@@ -258,7 +263,7 @@ class _Replay:
         if "off_ts" in c:
             return 0.0
         if self.conf.get(CONF_CHARGE_POWER):
-            return self._val(CONF_CHARGE_POWER) or 0.0
+            return self._kw() or 0.0
         return 1.0
 
     def meter_share(self) -> float:
@@ -368,7 +373,7 @@ class _Replay:
                     # Resumed within the gap: the live logger's rule.
                     self.charge.pop("soc_end", None)
                     if c.get(CONF_CHARGE_POWER):
-                        rules.add_power_sample(self.charge, ts, self._val(CONF_CHARGE_POWER) or 0.0, self._price())
+                        rules.add_power_sample(self.charge, ts, self._kw() or 0.0, self._price())
             elif self.charge is not None and "off_ts" not in self.charge:
                 # Stopped while out of sight: at the last moment it was seen running.
                 off = rules.last_seen(self.charge) if "lost_ts" in self.charge else ts
@@ -382,12 +387,12 @@ class _Replay:
             # Readings after charging stopped still count (slow meters), as live.
             if self.charge is None or not self.charge["at_home"]:
                 return
-            n = _num(st)
+            n = _kwh(st)
             if n is None:
                 return  # unavailable: measure across it from the last good reading
             o = self.charge.get("meter_last")
             if o is None:
-                o = _num(old)
+                o = _kwh(old)
             step = rules.meter_step(o, n, ts - self.charge.get("meter_last_ts", ts))
             self.charge["meter_last"], self.charge["meter_last_ts"] = n, ts
             step *= self.meter_share()
@@ -400,7 +405,7 @@ class _Replay:
                 self.charge["priced_kwh"] += step
             self.charge["last_ts"] = ts
         elif eid == c.get(CONF_CHARGE_POWER) and self.charge is not None:
-            p = _num(st)
+            p = _kw(st)
             if p is not None and p > self.charge["max_power_kw"]:
                 self.charge["max_power_kw"] = p
             if p and p > 0:

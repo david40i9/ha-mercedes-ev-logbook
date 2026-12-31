@@ -254,8 +254,17 @@ class MBLogbookOptionsFlow(OptionsFlowWithReload):
                 self.hass.config_entries.async_update_entry(
                     entry, title=name, data={**entry.data, CONF_CAR_NAME: name}
                 )
+                if data == dict(entry.options):
+                    # Only the name changed, so saving the options reloads nothing: reload
+                    # here, so the device and its sensors take the new name now.
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
             return self.async_create_entry(data=data)
-        current = {**entry.data, **entry.options, CONF_CAR_NAME: entry.data.get(CONF_CAR_NAME) or entry.title}
+        # The options replace the setup form once saved (see entry_conf), so a sensor
+        # cleared in Configure stays cleared rather than coming back from the setup.
+        current = {
+            **(entry.options or entry.data),
+            CONF_CAR_NAME: entry.data.get(CONF_CAR_NAME) or entry.title,
+        }
         if user_input is not None:
             current.update(user_input)
         return self.async_show_form(

@@ -146,3 +146,19 @@ def test_missed_trip_keeps_battery_figures_when_not_charged():
     nxt = _trip(100, 110, 40, 50, soc=(70, 65))
     t = gaps.missed_trip(lg, prev, nxt, 20, 90)
     assert (t["soc_start"], t["soc_end"], t["distance_km"], t["gap"]) == (76, 70, 25, 1)
+
+
+async def test_filling_a_gap_clears_the_park_after_it(ha, car):
+    """The park before the next trip began when the missed driving ended, at a time not
+    known: it mustn't count the drive as battery drain while parked."""
+    import time
+
+    lg = car.runtime_data
+    now = time.time()
+    lg.db.add_trip({"car": "VIN1", "start_ts": now - 90000, "end_ts": now - 88000, "odo_start_km": 1000,
+                    "odo_end_km": 1010, "distance_km": 10, "soc_start": 80, "soc_end": 78})
+    lg.db.add_trip({"car": "VIN1", "start_ts": now - 40000, "end_ts": now - 39000, "odo_start_km": 1110,
+                    "odo_end_km": 1120, "distance_km": 10, "soc_start": 58, "soc_end": 56, "park_hours": 13.3,
+                    "park_drain_hours": 13.3, "park_soc_drop": 20, "park_charged": False})
+    assert await gaps.async_fill_gaps(ha, lg, 30) == 1
+    assert lg.db.idle_parks("VIN1", 0, 6) == []

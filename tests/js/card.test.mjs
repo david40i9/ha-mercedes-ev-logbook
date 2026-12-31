@@ -157,3 +157,68 @@ test("naming a stop starts the circle on that stop, even before its route loads"
   assert.deepEqual([e.lat, e.lon, e.radius], [51.5, -0.12, 100]);
   assert.equal(card._stopEdit({ ...t, end_lat: null }, "end"), null);
 });
+
+test("a failed load keeps the trips on screen with the period they belong to", async () => {
+  const { card } = loadCard();
+  card._car = { entry_id: "e1", name: "Car", unit: "km" };
+  const toasts = [];
+  card._toast = (m) => toasts.push(m);
+  card._hass = { callWS: async (m) => (m.type === "mb_logbook/rates" ? { locations: [], rates: [] } : []) };
+  await card._load();
+  const shown = card._shownLabel();
+  card._hass = { callWS: async () => Promise.reject(new Error("offline")) };
+  card._offset = 1; // "Previous" pressed
+  await card._load();
+  assert.equal(card._offset, 0);
+  assert.equal(card._shownLabel(), shown);
+  assert.ok(!card._error);
+  assert.match(toasts[0], /offline/);
+});
+
+test("a first load that fails offers to try again", async () => {
+  const { card } = loadCard();
+  card._car = { entry_id: "e1", name: "Car", unit: "km" };
+  card._hass = { callWS: async () => Promise.reject(new Error("offline")) };
+  await card._load();
+  assert.match(card._error, /offline/);
+  assert.equal(typeof card._retry, "function");
+});
+
+test("the card reloads when a trip ends or the period moves on, unless in the middle of something", () => {
+  const { card } = loadCard();
+  const loads = [];
+  card._load = (keep) => loads.push(keep);
+  card.shadowRoot = { querySelector: () => null, activeElement: null };
+  card._car = { trip_entity: "binary_sensor.trip", charge_entity: "binary_sensor.charge" };
+  const states = { "binary_sensor.trip": { state: "on" }, "binary_sensor.charge": { state: "off" } };
+  card._hass = { states };
+  const { start } = card._range();
+  card._shown = { start };
+  card._live = card._liveKey();
+  card._watch();
+  assert.equal(loads.length, 0); // nothing changed
+  states["binary_sensor.trip"] = { state: "off" };
+  card._watch();
+  assert.deepEqual(loads, [true]); // the trip ended
+  assert.equal(card._car.trip_active, false);
+  card._shown = { start: start - 86400 }; // loaded yesterday
+  card._naming = { kind: "trip", id: 1 };
+  card._watch();
+  assert.equal(loads.length, 1); // naming a place: not now
+  card._naming = null;
+  card._watch();
+  assert.equal(loads.length, 2);
+});
+
+test("the week heading has seven days when the clocks go forward", () => {
+  process.env.TZ = "Europe/London";
+  const { card } = loadCard();
+  card._period = "week";
+  const RealDate = Date;
+  // Thursday 26 March 2026, in the week the clocks went forward (29 March).
+  card._offset = Math.round((RealDate.now() - new RealDate(2026, 2, 26).getTime()) / (7 * 86400000));
+  const { start, label } = card._range();
+  const monday = new RealDate(start * 1000);
+  if (monday.getFullYear() === 2026 && monday.getMonth() === 2 && monday.getDate() === 23) assert.match(label, /^23–.*29/);
+  delete process.env.TZ;
+});

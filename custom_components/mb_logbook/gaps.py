@@ -153,13 +153,13 @@ async def async_fill_gaps(hass: HomeAssistant, logger: CarLogger, days: int = 30
         if missed_km(prev, nxt, min_km, deleted) is None:
             continue
         lo, hi = await async_window(hass, logger.conf, prev, nxt["start_ts"], nxt["odo_start_km"])
-        added.append(missed_trip(logger, prev, nxt, lo, hi))
-    for trip in added:
-        await hass.async_add_executor_job(logger.db.add_trip, trip)
+        added.append((missed_trip(logger, prev, nxt, lo, hi), nxt["id"]))
+    for trip, next_id in added:
+        await hass.async_add_executor_job(logger.db.add_missed_trip, trip, next_id)
     if added:
         _LOGGER.info(
             "%s: added %d missed trip(s), %.1f km in all",
-            logger.car_id, len(added), sum(t["distance_km"] for t in added),
+            logger.car_id, len(added), sum(t["distance_km"] for t, _ in added),
         )
         logger._notify()  # noqa: SLF001
     return len(added)

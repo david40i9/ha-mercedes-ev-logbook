@@ -26,13 +26,15 @@ import time
 from typing import Any
 
 from homeassistant.components.zone import async_active_zone
-from homeassistant.const import ATTR_LATITUDE, ATTR_LONGITUDE
+from homeassistant.const import ATTR_LATITUDE, ATTR_LONGITUDE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
+from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.util import slugify
+from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 
 from .const import (
     CHARGE_GAP_MINUTES,
@@ -151,6 +153,28 @@ def _moved_m(old: State | None, new: State | None) -> float:
 
 # Price sensors in a currency's minor unit (pence, cents, öre...) per kWh.
 _MINOR_UNITS = {"p", "gbx", "pence", "c", "ct", "cent", "cents", "öre", "ore", "øre", "rp", "gr", "grosz", "kop", "hal"}
+
+
+def _in_unit(state: State | None, converter: type, to_unit: str) -> float | None:
+    """A sensor's value in ``to_unit``, from whatever unit it reports in (W, Wh, MWh, ...).
+    No unit, or one Home Assistant can't convert, is taken as ``to_unit`` already."""
+    value = _num(state)
+    if value is None:
+        return None
+    unit = state.attributes.get("unit_of_measurement")
+    if unit and unit != to_unit and unit in converter.VALID_UNITS:
+        return converter.convert(value, unit, to_unit)
+    return value
+
+
+def _kw(state: State | None) -> float | None:
+    """A charging power sensor's value in kW."""
+    return _in_unit(state, PowerConverter, UnitOfPower.KILO_WATT)
+
+
+def _kwh(state: State | None) -> float | None:
+    """An energy meter's value in kWh."""
+    return _in_unit(state, EnergyConverter, UnitOfEnergy.KILO_WATT_HOUR)
 
 
 def _price_of(state: State | None) -> float | None:
@@ -281,6 +305,9 @@ class CarLogger:
                         self.hass, [self.conf[CONF_PRICE]], self._on_price
                     )
                 )
+        # Home Assistant shutting down doesn't unload the car, so note the charge so
+        # far then too: the delayed save is written out as it stops.
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_ha_stop))
         self._watch_from = time.time()
         trip = self._state.get("trip")
         odo = self._odo_km()
@@ -299,15 +326,24 @@ class CarLogger:
             if timer:
                 timer()
         self._retry_timer = None
+        self._note_going_down()
+        await self._store.async_save(self._state)
+
+    @callback
+    def _on_ha_stop(self, _event: Event) -> None:
+        self._note_going_down()
+        self._save()
+
+    @callback
+    def _note_going_down(self) -> None:
         charge = self._state.get("charge")
-        if charge and "off_ts" not in charge:
+        if charge and "off_ts" not in charge and "lost_ts" not in charge:
             if charge.get("pw_last"):
                 # Still charging as we stop: count the power up to now, so if it ends
                 # while we're down, the session ends here rather than at the last change.
                 rules.add_power_sample(charge, time.time(), None, self._price())
             # Out of sight from now: if it is found stopped later, it stopped here.
-            charge.setdefault("lost_ts", time.time())
-        await self._store.async_save(self._state)
+            charge["lost_ts"] = time.time()
 
     @callback
     def _save(self) -> None:
@@ -1052,7 +1088,7 @@ class CarLogger:
         if self.conf.get(CONF_CHARGE_POWER):
             # Power flows again at the current reading, which may not change (and so
             # send no event) after the pause.
-            power = _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
+            power = _kw(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
             rules.add_power_sample(charge, time.time(), power or 0.0, self._price())
         self._save()
 
@@ -1086,7 +1122,7 @@ class CarLogger:
             self._state["charge"]["both_plugs"] = plug.get("both", False)
         # Start the power integration with the current reading, if any.
         if self.conf.get(CONF_CHARGE_POWER):
-            power = _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
+            power = _kw(self.hass.states.get(self.conf[CONF_CHARGE_POWER]))
             rules.add_power_sample(self._state["charge"], time.time(), power or 0.0, self._price())
             # A steady session may send no further reading: this one counts for the peak.
             self._state["charge"]["max_power_kw"] = max(power or 0.0, 0.0)
@@ -1269,7 +1305,7 @@ class CarLogger:
         if "off_ts" in charge:
             return 0.0  # stopped; the session closes shortly (a lone car keeps the meter's tail)
         if self.conf.get(CONF_CHARGE_POWER):
-            return _num(self.hass.states.get(self.conf[CONF_CHARGE_POWER])) or 0.0
+            return _kw(self.hass.states.get(self.conf[CONF_CHARGE_POWER])) or 0.0
         return 1.0  # no power sensor: counts as an equal share
 
     def _meter_share(self) -> float:
@@ -1297,12 +1333,12 @@ class CarLogger:
         charge = self._state.get("charge")
         if charge is None or not charge.get("at_home"):
             return
-        new = _num(event.data["new_state"])
+        new = _kwh(event.data["new_state"])
         if new is None:
             return  # unavailable: measure across it from the last good reading
         old = charge.get("meter_last")
         if old is None:
-            old = _num(event.data["old_state"])
+            old = _kwh(event.data["old_state"])
         now = time.time()
         step = rules.meter_step(old, new, now - (charge.get("meter_last_ts") or now))
         charge["meter_last"], charge["meter_last_ts"] = new, now
@@ -1322,7 +1358,7 @@ class CarLogger:
     @callback
     def _on_power(self, event: Event[EventStateChangedData]) -> None:
         charge = self._state.get("charge")
-        power = _num(event.data["new_state"])
+        power = _kw(event.data["new_state"])
         if charge is None or power is None or "off_ts" in charge:
             return
         if "lost_ts" in charge:
