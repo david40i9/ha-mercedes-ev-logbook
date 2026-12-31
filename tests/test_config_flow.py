@@ -118,3 +118,26 @@ async def test_other_integrations_entities_on_the_car_are_ignored(ha):
     schema = {str(k): k for k in flow["data_schema"].schema}
     assert schema["soc_entity"].description["suggested_value"] == "sensor.cla_soc"
     assert (schema["odometer_entity"].description or {}).get("suggested_value") is None
+
+
+async def test_a_sensor_cleared_in_configure_stays_cleared(ha):
+    entry = await add_car(ha)
+    flow = await ha.config_entries.options.async_init(entry.entry_id)
+    without = {k: v for k, v in BASE_CONF.items() if k != "ignition_entity"}
+    result = await ha.config_entries.options.async_configure(flow["flow_id"], without)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await ha.async_block_till_done()
+    assert "ignition_entity" not in entry.options
+    flow = await ha.config_entries.options.async_init(entry.entry_id)
+    shown = {str(k): (k.description or {}).get("suggested_value") for k in flow["data_schema"].schema}
+    assert shown["ignition_entity"] is None
+
+
+async def test_every_rename_reaches_the_device_straight_away(ha):
+    entry = await add_car(ha)
+    for name in ("One", "Two"):
+        flow = await ha.config_entries.options.async_init(entry.entry_id)
+        await ha.config_entries.options.async_configure(flow["flow_id"], {**BASE_CONF, "car_name": name})
+        await ha.async_block_till_done()
+        [device] = dr.async_entries_for_config_entry(dr.async_get(ha), entry.entry_id)
+        assert device.name == f"{name} logbook"

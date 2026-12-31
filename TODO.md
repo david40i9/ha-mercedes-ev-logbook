@@ -85,3 +85,4 @@ Small gaps in the logic, known and left for now because they are rare. Fix one i
 - [x] Public charges take the price and station Mercedes lists (mbapi2020 0.46+, main Mercedes account), unless the place has a rate (0.38.0)
 - [x] A public charge Mercedes bills as several sessions costs all of them; Import history keeps Mercedes prices; deleting a trip is one transaction (0.39.0)
 - [x] Charges end where they were last seen when sensors drop out; a restart in a charging pause keeps the rest; each Mercedes payment lands on one charge only; card: naming a stop, route races, Enter in the type box (0.40.0)
+- [x] Efficiency counts flat short trips; W and Wh sensors converted; re-import keeps a short trip by a deleted one; card heading follows the trips shown and reloads itself; cleared options, second rename, fill-gaps park, shutdown save, legacy price merge; card load errors, DST weeks, custom type colours, keyboard (0.41.0)

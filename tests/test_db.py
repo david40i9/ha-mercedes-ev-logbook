@@ -200,7 +200,8 @@ def test_totals_and_idle_parks(db):
     db.add_trip(trip(start_ts=100.0, soc_start=80, soc_end=70, distance_km=50, park_hours=10, park_drain_hours=10, park_soc_drop=1, park_charged=False))
     db.add_trip(trip(start_ts=200.0, soc_start=70, soc_end=70, distance_km=1, park_hours=2, park_soc_drop=0, park_charged=False))
     t = db.totals("c1", 0, 1e12)
-    assert (t["trips"], t["distance_km"], t["soc_used"], t["distance_km_with_soc"]) == (2, 51, 10, 50)
+    # The short trip showed no drop in whole %, but it used some energy: its km count.
+    assert (t["trips"], t["distance_km"], t["soc_used"], t["distance_km_with_soc"]) == (2, 51, 10, 51)
     assert db.idle_parks("c1", 0, 6) == [(10, 1)]
 
 
@@ -347,3 +348,36 @@ def test_a_place_rate_beats_the_price_mercedes_lists(db):
     db.save_rate({"location": "Gym", "valid_from": 0, "rate": 0.5})
     gym = next(c for c in db.charges("c", 0, 1e12) if c["start_ts"] == 1000)
     assert (gym["cost"], gym["cost_source"]) == (15.0, "rate")
+
+
+def test_efficiency_counts_short_trips_with_no_whole_percent_drop(db):
+    """Fifty 3 km trips at a steady 20 kWh/100 km on a 100 kWh battery, the battery shown
+    in whole %: most show no drop, but their energy shows in the next. All the km count."""
+    used = 0.0
+    for i in range(50):
+        a = int(80 - used)
+        used += 0.6
+        b = int(80 - used)
+        db.add_trip(trip(start_ts=1000.0 + i * 100, distance_km=3, soc_start=a, soc_end=b))
+    t = db.totals("c1", 0, 1e12)
+    assert t["soc_used"] / t["distance_km_with_soc"] * 100 == pytest.approx(20, abs=1.5)
+
+
+@pytest.mark.parametrize(("odo_end", "km"), [(1010.4, 0.4), (1010, 0.9)])
+def test_reimport_keeps_a_short_trip_next_to_a_deleted_one(db, odo_end, km):
+    """The deleted trip ends at 1010 km; a short trip starting there (or one the whole-km
+    odometer shows as no distance) is a different drive, at a different time."""
+    big = trip(start_ts=1000.0, end_ts=2000.0, odo_start_km=1000, odo_end_km=1010, distance_km=10, park_hours=None)
+    small = trip(start_ts=9000.0, end_ts=9200.0, odo_start_km=1010, odo_end_km=odo_end, distance_km=km, park_hours=None)
+    deleted = db.add_trip(big)
+    db.add_trip(small)
+    db.delete_trip(deleted)
+    db.replace_between("c1", 0, 1e12, [big, small], [])
+    assert [t["distance_km"] for t in db.trips("c1", 0, 1e12)] == [km]
+
+
+def test_a_trip_deleted_before_times_were_kept_still_stays_deleted(db):
+    big = trip(start_ts=1000.0, end_ts=2000.0, odo_start_km=1000, odo_end_km=1010, distance_km=10)
+    db._exec("INSERT INTO deleted_spans (car, odo_start_km, odo_end_km) VALUES ('c1', 1000, 1010)")
+    db.replace_between("c1", 0, 1e12, [big], [])
+    assert db.trips("c1", 0, 1e12) == []

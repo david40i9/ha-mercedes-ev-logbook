@@ -962,3 +962,46 @@ async def test_restart_after_the_pause_then_charging_again_is_a_new_charge(ha, c
     assert first["kwh"] == pytest.approx(7, abs=0.3)
     assert first["soc_end"] == 57
     assert second["kwh"] == pytest.approx(7, abs=0.3)
+
+
+async def test_charge_so_far_is_saved_when_home_assistant_shuts_down(ha, car, advance, hass_storage):
+    """A real shutdown doesn't unload the car: the charge up to then is saved anyway."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STOP
+
+    set_car(ha, charging="on", power=7, soc=50)
+    await advance(hours=3)
+    ha.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await ha.async_block_till_done()
+    ha.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await ha.async_block_till_done()
+    saved = hass_storage["mb_logbook.VIN1"]["data"]["charge"]
+    assert saved["kwh_power"] == pytest.approx(21, abs=0.1)
+    assert saved["lost_ts"]
+
+
+# ----- units on charger meters and power sensors (0.41.0) --------------------------------
+
+
+async def test_a_meter_in_wh_is_read_in_kwh(ha, advance):
+    attrs = {"unit_of_measurement": "Wh", "device_class": "energy"}
+    ha.states.async_set("sensor.meter", "100000", attrs)
+    entry = await add_car(ha, {**BASE_CONF, "charger_energy_entity": "sensor.meter"})
+    set_car(ha, soc=50, charging="on", power=7)
+    for i in range(1, 61):
+        await advance(minutes=1)
+        ha.states.async_set("sensor.meter", str(100000 + i * 20), attrs)
+    set_car(ha, soc=51, charging="off", power=0)
+    await advance(minutes=11)
+    [c] = await charges(ha, entry)
+    assert c["kwh"] == pytest.approx(1.2, abs=0.1)
+
+
+async def test_a_power_sensor_in_w_is_read_in_kw(ha, car, advance):
+    ha.states.async_set("sensor.car_power", "7000", {"unit_of_measurement": "W"})
+    set_car(ha, charging="on", soc=50)
+    await advance(hours=1)
+    set_car(ha, charging="off", soc=57)
+    await advance(minutes=11)
+    [c] = await charges(ha, car)
+    assert c["kwh"] == pytest.approx(7, abs=0.1)
+    assert c["max_power_kw"] == pytest.approx(7)

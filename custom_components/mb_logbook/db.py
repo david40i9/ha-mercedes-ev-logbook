@@ -146,6 +146,9 @@ MIGRATIONS = (
     # 1 = mb_cost was worked out from kept sessions (0.40.0+), so it is cleared again
     # if its sessions move to another charge; prices saved by 0.38.0 stay as they are
     ("charges", "mb_from_sessions", "INTEGER"),
+    # When a deleted trip was driven (0.41.0+), so a re-import only drops that trip
+    ("deleted_spans", "start_ts", "REAL"),
+    ("deleted_spans", "end_ts", "REAL"),
 )
 
 TRIP_COLS = (
@@ -294,13 +297,24 @@ def _thin(points: list, most: int | None) -> list:
 DELETED_SPAN_TOLERANCE_KM = 0.5
 
 
-def _was_deleted(trip: dict[str, Any], spans: list[tuple[float, float]]) -> bool:
-    """Whether a replayed trip lies within the odometer span of a trip the user deleted."""
+def _was_deleted(trip: dict[str, Any], spans: list[sqlite3.Row | dict[str, Any]]) -> bool:
+    """Whether a replayed trip is one the user deleted: within its odometer span and,
+    where the deleted trip's times are known (deleted with 0.41.0 or newer), driven at
+    the same time. The odometer alone can't tell a short trip just after the deleted
+    one from part of it."""
     a, b = trip.get("odo_start_km"), trip.get("odo_end_km")
     if a is None or b is None:
         return False
     tol = DELETED_SPAN_TOLERANCE_KM
-    return any(lo - tol <= a and b <= hi + tol for lo, hi in spans)
+    for span in spans:
+        if not (span["odo_start_km"] - tol <= a and b <= span["odo_end_km"] + tol):
+            continue
+        if span["start_ts"] is None or span["end_ts"] is None:
+            return True  # deleted before times were kept: the odometer has to do
+        start, end = trip.get("start_ts"), trip.get("end_ts")
+        if start is not None and end is not None and start < span["end_ts"] and end > span["start_ts"]:
+            return True
+    return False
 
 
 class LogbookDB:
@@ -535,6 +549,21 @@ class LogbookDB:
 
     def add_trip(self, trip: dict[str, Any]) -> int:
         return self._insert("trips", TRIP_COLS, _trip_row(trip))
+
+    def add_missed_trip(self, trip: dict[str, Any], next_id: int) -> int:
+        """Add a missed trip before trip ``next_id``, in one step. The park before that
+        trip really began when the missed driving ended, at a time not known, so its
+        park figures are cleared (else the drive counts as battery drain while parked)."""
+        with self._lock:
+            assert self._conn is not None
+            with self._conn as c:
+                cur = c.execute(_insert_sql("trips", TRIP_COLS), _trip_row(trip))
+                c.execute(
+                    "UPDATE trips SET park_hours = NULL, park_drain_hours = NULL, park_soc_drop = NULL, "
+                    "park_charged = 0 WHERE id = ?",
+                    (next_id,),
+                )
+                return cur.lastrowid
 
     def trips(
         self, car: str, start_ts: float, end_ts: float, limit: int = 2000
@@ -794,7 +823,8 @@ class LogbookDB:
             assert self._conn is not None
             with self._conn as c:  # one transaction: never marked deleted but still there
                 c.execute(
-                    "INSERT INTO deleted_spans (car, odo_start_km, odo_end_km) SELECT car, odo_start_km, odo_end_km "
+                    "INSERT INTO deleted_spans (car, odo_start_km, odo_end_km, start_ts, end_ts) "
+                    "SELECT car, odo_start_km, odo_end_km, start_ts, end_ts "
                     "FROM trips WHERE id = ? AND odo_start_km IS NOT NULL AND odo_end_km IS NOT NULL",
                     (trip_id,),
                 )
@@ -1004,18 +1034,15 @@ class LogbookDB:
         with self._lock:
             assert self._conn is not None
             with self._conn:  # one transaction
-                spans = [
-                    (r["odo_start_km"], r["odo_end_km"])
-                    for r in self._conn.execute(
-                        "SELECT odo_start_km, odo_end_km FROM deleted_spans WHERE car = ?", (car,)
-                    )
-                ]
+                spans = self._conn.execute(
+                    "SELECT odo_start_km, odo_end_km, start_ts, end_ts FROM deleted_spans WHERE car = ?", (car,)
+                ).fetchall()
                 trip_rows = [_trip_row(t) for t in trips if not _was_deleted(t, spans)]
                 window = (car, start_ts, end_ts)
                 priced = self._conn.execute(
                     "SELECT start_ts, end_ts, mb_cost, mb_station, mb_from_sessions FROM charges "
                     "WHERE car = ? AND start_ts >= ? "
-                    "AND start_ts < ? AND mb_cost IS NOT NULL",
+                    "AND start_ts < ? AND mb_cost IS NOT NULL ORDER BY start_ts",
                     window,
                 ).fetchall()
                 self._conn.execute("DELETE FROM trips WHERE car = ? AND start_ts >= ? AND start_ts < ?", window)
@@ -1025,16 +1052,27 @@ class LogbookDB:
                 # The new charges take back the prices Mercedes listed for them: first
                 # as they were (prices saved before 0.39.0 have no sessions kept), then
                 # worked out again from the kept sessions.
+                # Each old price goes to the new charge it overlaps most. Two old charges
+                # that are one charge now both add their price to it (0.38.0 prices have
+                # no sessions to work it out again from).
+                carried: dict[int, list] = {}
                 for old in priced:
-                    self._conn.execute(
-                        "UPDATE charges SET mb_cost = ?, mb_station = ?, mb_from_sessions = ? "
-                        "WHERE id = (SELECT id FROM charges "
-                        "WHERE car = ? AND at_home = 0 AND mb_cost IS NULL AND start_ts < ? AND end_ts > ? "
-                        "ORDER BY MIN(end_ts, ?) - MAX(start_ts, ?) DESC LIMIT 1)",
-                        (old["mb_cost"], old["mb_station"], old["mb_from_sessions"], car,
-                         old["end_ts"], old["start_ts"],
-                         old["end_ts"], old["start_ts"]),
-                    )
+                    row = self._conn.execute(
+                        "SELECT id FROM charges WHERE car = ? AND at_home = 0 AND start_ts >= ? AND start_ts < ? "
+                        "AND start_ts < ? AND end_ts > ? ORDER BY MIN(end_ts, ?) - MAX(start_ts, ?) DESC LIMIT 1",
+                        (car, start_ts, end_ts, old["end_ts"], old["start_ts"], old["end_ts"], old["start_ts"]),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    acc = carried.setdefault(row["id"], [0.0, None, 1])
+                    acc[0] += old["mb_cost"]
+                    acc[1] = old["mb_station"] or acc[1]
+                    if old["mb_from_sessions"] != 1:
+                        acc[2] = None  # part of it can't be worked out again: keep it
+                self._conn.executemany(
+                    "UPDATE charges SET mb_cost = ?, mb_station = ?, mb_from_sessions = ? WHERE id = ?",
+                    [(round(cost, 4), station, flag, cid) for cid, (cost, station, flag) in carried.items()],
+                )
                 self._price_from_sessions(self._conn, car)
 
     def first_ts(self, car: str) -> float | None:
@@ -1051,7 +1089,7 @@ class LogbookDB:
         t = self._exec(
             "SELECT COUNT(*) AS n, COALESCE(SUM(distance_km), 0) AS km, "
             "COALESCE(SUM(CASE WHEN soc_start > soc_end THEN soc_start - soc_end END), 0) AS soc_used, "
-            "COALESCE(SUM(CASE WHEN soc_start > soc_end THEN distance_km END), 0) AS km_with_soc "
+            "COALESCE(SUM(CASE WHEN soc_start >= soc_end THEN distance_km END), 0) AS km_with_soc "
             "FROM trips WHERE car = ? AND start_ts >= ? AND start_ts < ?",
             (car, start_ts, end_ts),
         )[0]

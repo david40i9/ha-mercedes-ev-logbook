@@ -474,7 +474,7 @@ class MBLogbookPanel extends HTMLElement {
       const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
       start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 7 * offset);
       end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
-      const last = new Date(end.getTime() - 86400000);
+      const last = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1); // a day may be 23 h
       const f = (d, o) => d.toLocaleDateString(loc, o);
       label =
         start.getMonth() === last.getMonth()
@@ -554,7 +554,7 @@ class MBLogbookPanel extends HTMLElement {
     if (!groups.has("Business")) order.unshift("Business");
     const totalKm = trips.reduce((s, t) => s + t.distance_km, 0);
     // One bar cut into the labels' colours, then a line for each: the split reads at a glance.
-    const colour = (k) => `var(--mbl-c${LABEL_SLOTS[k] || 0})`;
+    const colour = (k) => `var(--mbl-c${this._slot(k)})`;
     const split = totalKm
       ? `<div class=split role=img aria-label="Distance by label">${order
           .filter((k) => groups.get(k)?.km)

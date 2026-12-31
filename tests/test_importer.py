@@ -410,3 +410,14 @@ async def test_import_matches_live_when_sensors_drop_out_mid_charge(ha, car, adv
     _, _, rep = await replay(ha, car, start)
     assert pick(rep, COMPARE_CHARGE) == pick(live, COMPARE_CHARGE)
     assert rep[0]["kwh"] == pytest.approx(7, abs=0.3)
+
+
+async def test_import_reads_a_power_sensor_in_w(ha, car, advance):
+    start = dt_util.utcnow()
+    ha.states.async_set("sensor.car_power", "7000", {"unit_of_measurement": "W"})
+    set_car(ha, charging="on", soc=50)
+    await advance(hours=1)
+    set_car(ha, charging="off", soc=57)
+    await advance(minutes=11)
+    _, _, rep = await replay(ha, car, start)
+    assert rep[0]["kwh"] == pytest.approx(7, abs=0.1)

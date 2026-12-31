@@ -75,7 +75,47 @@ class MBLogbookCard extends HTMLElement {
     if (first) {
       this._renderSkeleton();
       this._init();
-    }
+    } else this._watch();
+  }
+
+  connectedCallback() {
+    this._onVisible ||= () => document.visibilityState === "visible" && this._autoReload();
+    document.addEventListener("visibilitychange", this._onVisible);
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this._onVisible);
+  }
+
+  /** The car's live state (driving, charging), from the logbook's own sensors. */
+  _liveKey() {
+    const st = (id) => (id && this._hass.states[id]?.state) || "";
+    return `${st(this._car?.trip_entity)}|${st(this._car?.charge_entity)}`;
+  }
+
+  /**
+   * On each Home Assistant update: reload when a trip or charge starts or ends, or when
+   * the current period has moved on (past midnight, into a new month) with the page open.
+   */
+  _watch() {
+    if (!this._shown || this._loading) return;
+    const live = this._liveKey();
+    if (live !== this._live) {
+      this._live = live;
+      const [trip, charge] = live.split("|");
+      if (trip) this._car.trip_active = trip === "on";
+      if (charge) this._car.charge_active = charge === "on";
+      this._autoReload();
+    } else if (this._offset === 0 && this._range().start !== this._shown.start) this._autoReload();
+  }
+
+  /** Reload in the background, unless the user is in the middle of something. */
+  _autoReload() {
+    if (!this._shown || this._loading || Date.now() - (this._failedAt || 0) < 60000) return;
+    const busy =
+      this._naming || this._openPlace != null || this.shadowRoot.querySelector("dialog[open]") || this.shadowRoot.activeElement?.matches?.("input, select");
+    if (busy) return; // the next update tries again
+    this._load(true);
   }
 
   /** Grey placeholder shapes while the first load runs, so the card doesn't jump in. */
@@ -123,7 +163,7 @@ class MBLogbookCard extends HTMLElement {
       const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
       start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - 7 * o);
       end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
-      const last = new Date(end.getTime() - 86400000);
+      const last = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1); // a day may be 23 h
       const f = (d, opts) => d.toLocaleDateString(loc, opts);
       label =
         start.getMonth() === last.getMonth()
@@ -146,14 +186,21 @@ class MBLogbookCard extends HTMLElement {
     return { start: start.getTime() / 1000, end: end.getTime() / 1000, label };
   }
 
+  /** The heading for the trips on screen. */
+  _shownLabel() {
+    return this._shown?.label ?? this._range().label;
+  }
+
   async _init() {
     try {
       this._cars = await this._hass.callWS({ type: "mb_logbook/cars" });
     } catch (e) {
       this._error = "Mercedes EV Logbook isn't loaded.";
+      this._retry = () => this._init();
       this._render();
       return;
     }
+    this._error = null;
     const wanted = this._config.entry_id || (this._config.car || "").toLowerCase();
     this._car =
       this._cars.find((c) => c.entry_id === wanted || c.name.toLowerCase() === wanted) || this._cars[0] || null;
@@ -168,10 +215,13 @@ class MBLogbookCard extends HTMLElement {
       this._render();
       return;
     }
-    const { start, end } = this._range();
+    const { start, end, label } = this._range();
     const args = { entry_id: this._car.entry_id, start, end };
     const load = ++this._loads;
-    const [trips, charges, places, rates, labels, placeLabels, unnamed, ignored] = await Promise.all([
+    this._loading = true;
+    let rows;
+    try {
+      rows = await Promise.all([
       this._hass.callWS({ type: "mb_logbook/trips", ...args }),
       this._hass.callWS({ type: "mb_logbook/charges", ...args }),
       this._hass.callWS({ type: "mb_logbook/places" }),
@@ -180,9 +230,35 @@ class MBLogbookCard extends HTMLElement {
       this._hass.callWS({ type: "mb_logbook/place_labels" }).catch(() => []),
       this._hass.callWS({ type: "mb_logbook/unnamed_places" }).catch(() => []),
       this._hass.callWS({ type: "mb_logbook/ignored_places" }).catch(() => []),
-    ]);
+      ]);
+    } catch (e) {
+      if (load !== this._loads) return;
+      this._loading = false;
+      const why = e?.message || e?.code || e;
+      if (!this._shown) {
+        this._error = `Couldn't load the logbook: ${why}`;
+        this._retry = () => this._load();
+        this._render();
+        return;
+      }
+      // Keep showing what was there, with the period and car it belongs to.
+      ({ period: this._period, offset: this._offset, car: this._car } = this._shown);
+      this._failedAt = Date.now(); // no background reloads for a minute
+
+      this._toast(`Couldn't load the logbook: ${why}. Try again in a moment.`);
+      this._render();
+      return;
+    }
     // Another period or car was picked while this was loading: its answer wins.
     if (load !== this._loads) return;
+    this._loading = false;
+    this._failedAt = 0;
+    this._error = null;
+    const [trips, charges, places, rates, labels, placeLabels, unnamed, ignored] = rows;
+    // What is on screen: the heading, CSV name and "Mark as sent" go by this, not by
+    // today's date (which may have moved on since it loaded).
+    this._shown = { start, end, label, period: this._period, offset: this._offset, car: this._car };
+    this._live = this._liveKey();
     this._placeLabels = placeLabels;
     this._unnamed = unnamed;
     this._ignored = ignored;
@@ -738,7 +814,9 @@ class MBLogbookCard extends HTMLElement {
     let kmKnown = 0;
     for (const x of t) {
       const k = this._kwh(x);
-      if (k) {
+      // A short trip can show no drop in whole %, and its energy shows in a later
+      // trip's drop: its distance counts too, or efficiency reads too high.
+      if (k != null && x.soc_start >= x.soc_end) {
         kwh += k;
         kmKnown += x.distance_km;
       }
@@ -989,7 +1067,7 @@ class MBLogbookCard extends HTMLElement {
     const csv = rows.map((r) => r.map(q).join(",")).join("\r\n");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
-    a.download = `${this._car.name}-${what}-${this._range().label.replace(/[^\w]+/g, "-")}.csv`.toLowerCase();
+    a.download = `${this._car.name}-${what}-${this._shownLabel().replace(/[^\w]+/g, "-")}.csv`.toLowerCase();
     document.body.appendChild(a);
     a.click();
     setTimeout(() => {
@@ -1017,7 +1095,8 @@ class MBLogbookCard extends HTMLElement {
   _th(key, label, num) {
     const s = this._sort[this._tab];
     const arrow = s && s.key === key ? icon(s.dir > 0 ? "up" : "down") : "";
-    return `<th class="sort${num ? " n" : ""}${arrow ? " on" : ""}" data-sort="${key}" title="Sort by ${esc(label.toLowerCase())}">${esc(label)}${arrow}</th>`;
+    const sorted = s && s.key === key ? (s.dir > 0 ? "ascending" : "descending") : "none";
+    return `<th class="sort${num ? " n" : ""}${arrow ? " on" : ""}" data-sort="${key}" tabindex=0 role=button aria-sort=${sorted} title="Sort by ${esc(label.toLowerCase())}">${esc(label)}${arrow}</th>`;
   }
 
   /** Sort a copy of rows by the tab's chosen column; blanks always last. */
@@ -1086,7 +1165,7 @@ class MBLogbookCard extends HTMLElement {
           ? this._nameForm(naming.end === "start" ? x.start_lat : x.end_lat, naming.end === "start" ? x.start_lon : x.end_lon)
           : "";
         const mf = (k, v) => (v ? `<span class=mf><i>${k}</i>${v}</span>` : "");
-        return `${dayRow}<tr class="trip ${open ? "open" : ""}" data-id="${x.id}" style="--lc:var(--mbl-c${this._slot(x.label)})">
+        return `${dayRow}<tr class="trip ${open ? "open" : ""}" data-id="${x.id}" tabindex=0 aria-expanded=${open ? "true" : "false"} style="--lc:var(--mbl-c${this._slot(x.label)})">
             <td class=c-when><span class=wd>${dayOf(x.start_ts)}, </span>${this._time(x.start_ts)}<div class=dim>${x.gap ? `<span class=chip title="Driven while Home Assistant wasn't watching (offline, or the car's connection was down). The distance is from the odometer; the drive was some time between ${this._time(x.start_ts)} and ${this._time(x.end_ts)}, and there is no route. Several drives may be in one.">missed</span> by ${this._time(x.end_ts)}` : this._dur(x.end_ts - x.start_ts)}</div></td>
             <td class=c-route><span class=rt><span class=rp>${this._place(x.start_place, x.start_lat, "trip", x.id, "start", x.start_lon)}</span><span class=ra> → </span><span class=rp>${this._place(x.end_place, x.end_lat, "trip", x.id, "end", x.end_lon)}</span></span></td>
             <td class=c-label>${this._labelCell(x)}${this._sentChip(x)}</td>
@@ -1187,7 +1266,14 @@ class MBLogbookCard extends HTMLElement {
   _render() {
     const root = this.shadowRoot;
     if (this._error) {
-      root.innerHTML = `<ha-card><div class=pad>${esc(this._error)}</div></ha-card>`;
+      root.innerHTML = `<style>${MBLogbookCard.css}</style><ha-card><div class=pad>${esc(this._error)}${this._retry ? ` <button class="btn retry">Try again</button>` : ""}</div></ha-card>`;
+      root.querySelector(".retry")?.addEventListener("click", () => {
+        const retry = this._retry;
+        this._error = null;
+        this._retry = null;
+        this._renderSkeleton();
+        retry();
+      });
       return;
     }
     const cars =
@@ -1200,7 +1286,7 @@ class MBLogbookCard extends HTMLElement {
       this._tab === "places"
         ? "<div></div>"
         : `<div class=periodbar><div class=seg>${PERIODS.map(([v, l]) => `<button data-period="${v}" class="${v === this._period ? "on" : ""}">${l}</button>`).join("")}</div>
-           <div class=stepper><button class=step data-step="1" title="Previous" aria-label="Previous">${icon("left")}</button><span class=range>${esc(this._range().label)}</span><button class=step data-step="-1" title="Next" aria-label="Next" ${this._offset === 0 ? "disabled" : ""}>${icon("right")}</button></div></div>`;
+           <div class=stepper><button class=step data-step="1" title="Previous" aria-label="Previous">${icon("left")}</button><span class=range>${esc(this._shownLabel())}</span><button class=step data-step="-1" title="Next" aria-label="Next" ${this._offset === 0 ? "disabled" : ""}>${icon("right")}</button></div></div>`;
     const unnamed = (this._unnamed || []).length;
     const tabs = `<div class=seg>${[["trips", "Trips"], ["charges", "Charging"], ["places", "Places"]]
       .map(([v, l]) => `<button data-tab="${v}" class="${v === this._tab ? "on" : ""}">${l}${v === "places" && unnamed ? ` <span class=badge title="${unnamed} unnamed place${unnamed === 1 ? "" : "s"}">${unnamed > 99 ? "99+" : unnamed}</span>` : ""}</button>`)
@@ -1274,6 +1360,16 @@ class MBLogbookCard extends HTMLElement {
         this._naming = null;
         this._openPlace = null;
         this._render();
+      })
+    );
+    // Enter or Space on a focused heading or trip row does what a click does.
+    root.querySelectorAll("th[data-sort], tr.trip").forEach((el) =>
+      el.addEventListener("keydown", (e) => {
+        if ((e.key !== "Enter" && e.key !== " ") || e.target !== el) return;
+        e.preventDefault();
+        const again = el.matches("tr") ? `tr.trip[data-id="${el.dataset.id}"]` : `th[data-sort="${el.dataset.sort}"]`;
+        el.click();
+        root.querySelector(again)?.focus();
       })
     );
     root.querySelectorAll("tr.trip").forEach((tr) =>
@@ -1405,7 +1501,7 @@ class MBLogbookCard extends HTMLElement {
       const todo = this._shownTrips.filter((t) => !t.expensed_ts);
       const km = todo.reduce((sum, t) => sum + t.distance_km, 0);
       const what = `${todo.length} ${this._labelFilter} trip${todo.length === 1 ? "" : "s"}`;
-      if (!(await this._ask({ title: "Mark as sent to expenses?", text: `${what} (${this._dist(km)}) in ${this._range().label} will be ticked as sent. You can take the tick off a trip again.`, ok: "Mark as sent" }))) return;
+      if (!(await this._ask({ title: "Mark as sent to expenses?", text: `${what} (${this._dist(km)}) in ${this._shownLabel()} will be ticked as sent. You can take the tick off a trip again.`, ok: "Mark as sent" }))) return;
       await this._setSent(todo.map((t) => t.id), true);
     });
     root.querySelectorAll("button.sentone").forEach((b) =>
@@ -1694,7 +1790,7 @@ MBLogbookCard.css = `
   .bar { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
   button, select, input { font: inherit; }
   button { cursor: pointer; }
-  :is(button, select, input, th.sort):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
+  :is(button, select, input, th.sort, tr.trip):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
 
   /* Segmented switches */
   .seg { display: inline-flex; border: 1px solid var(--mbl-line); border-radius: var(--mbl-r-box); overflow: hidden; }
@@ -1899,7 +1995,7 @@ MBLogbookCard.css = `
   @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
 `;
 
-const CARD_VERSION = "0.40.0";
+const CARD_VERSION = "0.41.0";
 
 if (!customElements.get("mb-logbook-card")) {
   customElements.define("mb-logbook-card", MBLogbookCard);

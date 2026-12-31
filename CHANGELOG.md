@@ -2,6 +2,24 @@
 
 What changed in each release, in plain words. The newest is at the top.
 
+## 0.41.0 (January 2027)
+
+Fairer efficiency figures, more charger sensors understood, and the card keeps up by itself. Update, then reload the page.
+
+- **Efficiency no longer reads too high when you make lots of short trips.** The battery only shows whole percentages, so a short trip often shows no drop at all, and the energy it used turns up in a later trip. Those trips' miles were left out, which made efficiency look better than it was (in one test, 33 kWh/100 km instead of 20). Every trip with a battery reading now counts. **This changes past months too**, usually by a little, and most for months with many short trips. Mileage is not affected.
+- **Charger meters in Wh and power sensors in W are read correctly.** A meter reporting in Wh, or a charging power sensor in W, was read as if it were kWh or kW, so a charge could show 1,000 times too much energy. Any unit Home Assistant knows is now converted, both as you charge and in Import history.
+- **Import history keeps a short trip next to one you deleted.** A short trip that started where a deleted trip ended could be dropped as part of it when Import history ran. The logbook now also remembers when a deleted trip was driven, so only that trip stays deleted. Trips deleted before this update work as before.
+- **The month heading always matches the trips shown, and the card refreshes itself.** If the card was left open past midnight at the end of a month, the next click could show the new month's name above the old month's trips (and "Mark as sent" and the CSV file named the wrong month). The heading now always goes with the trips on screen. The card also reloads by itself when a trip or charge starts or ends, when you come back to the page, and when the day moves on, unless you are in the middle of naming a place or typing.
+- **A sensor you clear in Configure stays cleared.** Removing a sensor (the ignition sensor, for example) in the car's settings used to bring it back the next time you opened them.
+- **Renaming a car a second time shows straight away.** The first new name reached the car's device and sensors, but a second rename only did after a restart.
+- **"Fill in missed trips" no longer counts the drive as battery drain.** After a missed trip was filled in, the trip after it still counted the whole time since the earlier trip as parked, including the drive, so idle drain looked much higher than it was.
+- **Charging so far is saved when Home Assistant shuts down.** On a restart of Home Assistant itself (not just reloading the integration), the charge up to that moment wasn't saved, so a charge that finished while it was off could miss its energy and cost.
+- **Two old Mercedes prices on one charge are both kept.** In a rare case, running Import history could join two public charges priced by 0.38.0 into one and keep only one of the two prices. It now adds them together.
+- **The card recovers when a load fails.** If Home Assistant didn't answer, the card could stay blank, stay on "isn't loaded", or show the wrong month at the next click. It now keeps what was on screen and says it couldn't load, or offers *Try again* if there was nothing to show yet.
+- **Week headings are right when the clocks change.** The week the clocks go forward read one day short (for example "23–28 Mar" instead of "23–29 Mar"), on the card and on the Overview page.
+- **Your own trip types have their colours on the Overview.** In *Mileage by label*, types you added yourself were grey. They now use the same colours as everywhere else.
+- **The trips table works with a keyboard.** Trip rows and the sortable column headings can now be reached with Tab and opened or sorted with Enter or Space.
+
 ## 0.40.0 (December 2026)
 
 Charges logged more accurately, Mercedes prices on the right charge, and three fixes on the dashboard card. Update, then reload the page.

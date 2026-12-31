@@ -34,6 +34,9 @@ async def test_cars_trips_charges_stats(ha, car, ws, advance):
     msg = await ws("cars")
     assert msg["success"] and msg["result"][0]["name"] == "Test car"
     assert msg["result"][0]["currency"] == "GBP"
+    # The card watches these to reload when a trip or charge starts or ends.
+    assert msg["result"][0]["trip_entity"] == "binary_sensor.test_car_logbook_trip_in_progress"
+    assert msg["result"][0]["charge_entity"] == "binary_sensor.test_car_logbook_charging_session"
     eid = car.entry_id
     assert len((await ws("trips", entry_id=eid))["result"]) == 1
     assert (await ws("charges", entry_id=eid))["result"] == []
@@ -283,7 +286,8 @@ async def test_stats_add_up_the_month(ha, car, ws):
     res = (await ws("stats", entry_id=car.entry_id, months=2))["result"]
     month = res["months"][-1]
     assert (month["trips"], month["distance_km"]) == (2, 42)
-    assert (month["kwh_used"], month["km_with_kwh"]) == (pytest.approx(10), 40)  # the flat trip is left out
+    # The flat trip's km count: its energy shows in a later trip's whole-% drop.
+    assert (month["kwh_used"], month["km_with_kwh"]) == (pytest.approx(10), 42)
     assert (month["idle_hours"], month["idle_drop"]) == (10, 1)  # the 3 h park is too short
     assert (month["charges"], month["charged_kwh"], month["cost"]) == (1, 30, pytest.approx(6))
     assert (month["range100_km"], month["range100_samples"]) == (pytest.approx(500), 2)

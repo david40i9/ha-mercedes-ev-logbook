@@ -15,6 +15,7 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
@@ -483,7 +484,9 @@ async def ws_stats(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None
                 projected.setdefault(_month_key(t["start_ts"]), []).append(rng / soc * 100)
         mo["trips"] += 1
         mo["distance_km"] += t["distance_km"]
-        if cap and t["soc_start"] is not None and t["soc_end"] is not None and t["soc_start"] > t["soc_end"]:
+        if cap and t["soc_start"] is not None and t["soc_end"] is not None and t["soc_start"] >= t["soc_end"]:
+            # A short trip can show no drop in whole %, and its energy then shows in a
+            # later trip's drop: its distance counts too, or efficiency reads too high.
             mo["kwh_used"] += (t["soc_start"] - t["soc_end"]) / 100 * cap
             mo["km_with_kwh"] += t["distance_km"]
         hours = t.get("park_drain_hours")
@@ -708,6 +711,7 @@ async def ws_place_delete(hass: HomeAssistant, connection, msg: dict[str, Any]) 
 @callback
 def ws_cars(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
     cars = []
+    reg = er.async_get(hass)
     for entry in _entries(hass).values():
         conf = entry_conf(entry)
         logger = entry.runtime_data
@@ -722,6 +726,9 @@ def ws_cars(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
                 "currency": conf.get(CONF_CURRENCY) or hass.config.currency,
                 "trip_active": logger.trip_active,
                 "charge_active": logger.charge_active,
+                # The card watches these to reload when a trip or charge starts or ends.
+                "trip_entity": reg.async_get_entity_id("binary_sensor", DOMAIN, f"{logger.car_id}_trip_active"),
+                "charge_entity": reg.async_get_entity_id("binary_sensor", DOMAIN, f"{logger.car_id}_charge_active"),
             }
         )
     connection.send_result(msg["id"], sorted(cars, key=lambda c: c["name"]))
